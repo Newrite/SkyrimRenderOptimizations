@@ -1,0 +1,5 @@
+{
+  "name": "skyrim-render-optimizations",
+  "version": "1.0.0",
+  "dependencies": [ "directxtk", "rapidcsv", "spdlog", "xbyak" ]
+}

@@ -162,7 +162,13 @@ namespace
 		// If the bind never arrives, another map is also a publication boundary.
 		stats = {};
 		stream.BeginDraw(&context, upload);
-		if (!write(std::byte{ 0x15 }) || !write(std::byte{ 0x61 })) {
+		if (!write(std::byte{ 0x15 })) {
+			return false;
+		}
+		const auto firstWrite = data;
+		native.Swap(replacement);
+		if (!write(std::byte{ 0x61 }) ||
+			!Readback(context, replacement.Get(), staging.Get(), firstWrite.data(), Bytes)) {
 			return false;
 		}
 		selected = stream.Take(&context, native.Get(), stats);

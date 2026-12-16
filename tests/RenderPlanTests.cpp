@@ -139,8 +139,16 @@ namespace
 	}
 }
 
+bool ExerciseShaderSlots();
+
 int main()
 {
+	if (!ExerciseShaderSlots()) {
+		std::fputs("Technique slot test failed\n", stderr);
+		return 1;
+	}
+	std::puts("Shader replacement, removal, collision and resize passed");
+
 	if (!CheckMaterialCode()) {
 		std::fputs("Material signature or relocation policy failed\n", stderr);
 		return 1;

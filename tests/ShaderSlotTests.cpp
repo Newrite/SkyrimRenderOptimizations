@@ -42,13 +42,15 @@ namespace
 
 	struct ShaderTable
 	{
-		std::byte prefix[12]{};
+		mutable std::uint32_t searches{};
+		std::byte prefix[8]{};
 		std::uint32_t capacity{};
 		std::byte fields[24]{};
 		const Entry* entries{};
 
 		Shader* const* find(Shader* key) const
 		{
+			++searches;
 			for (std::uint32_t i = 0; i < capacity; ++i) {
 				if (entries[i].next && entries[i].shader->id == key->id) {
 					return &entries[i].shader;
@@ -72,22 +74,33 @@ bool ExerciseShaderSlots()
 	entries[1] = { &other, 1 };
 	entries[3] = { &original, 1 };
 	ShaderTable table{};
-	unsigned hits{};
 	SkinPalettes::ShaderSlots<Shader> cache;
+#ifdef SRO_DIAGNOSTICS
+	unsigned hits{};
 	const auto find = [&](std::uint32_t id) { return cache.Find(table, id, hits); };
+#else
+	const auto find = [&](std::uint32_t id) { return cache.Find(table, id); };
+#endif
+
 	if (find(original.id)) {
 		return false;
 	}
 	table.entries = entries.data();
 	table.capacity = 4;
-	if (find(original.id) != &original || hits || find(original.id) != &original || hits != 1) {
+	if (find(original.id) != &original || table.searches != 1 || find(original.id) != &original || table.searches != 1) {
 		return false;
 	}
 
 	entries[3].shader = &replacement;
-	if (find(original.id) != &replacement || hits != 2) {
+	if (find(original.id) != &replacement || table.searches != 1) {
 		return false;
 	}
+#ifdef SRO_DIAGNOSTICS
+	if (hits != 2) {
+		return false;
+	}
+#endif
+
 	// Removed entries can retain stale bytes, even an invalid address.
 	entries[3] = { reinterpret_cast<Shader*>(1), 0 };
 	if (find(original.id) || find(other.id) != &other) {

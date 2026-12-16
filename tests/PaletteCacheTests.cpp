@@ -291,7 +291,6 @@ namespace
 }
 
 bool ExerciseGeometryPool(ID3D11Device& device, ID3D11DeviceContext& context);
-bool ExerciseShaderSlots();
 bool ExerciseLightingBuffers(ID3D11Device& device, ID3D11DeviceContext& context);
 
 namespace
@@ -424,11 +423,6 @@ int main()
 		return 1;
 	}
 	std::puts("Geometry reuse, changed vertices, rollover, event pairing and readback passed on D3D11 WARP");
-	if (!ExerciseShaderSlots()) {
-		std::fputs("Technique slot test failed\n", stderr);
-		return 1;
-	}
-	std::puts("Shader replacement, removal, collision and resize passed");
 	if (!ExerciseLightingBuffers(*device.Get(), *context.Get())) {
 		std::fputs("Lighting constant readback or binding failed\n", stderr);
 		return 1;

@@ -55,7 +55,7 @@ install(FILES $<TARGET_PDB_FILE:SkyrimRenderOptimizations> DESTINATION symbols O
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(RenderPlanTests tests/RenderPlanTests.cpp)
+  add_executable(RenderPlanTests tests/RenderPlanTests.cpp tests/ShaderSlotTests.cpp)
   target_include_directories(RenderPlanTests PRIVATE src)
   target_compile_definitions(RenderPlanTests PRIVATE $<$<BOOL:${SRO_DIAGNOSTICS}>:SRO_DIAGNOSTICS>)
   add_test(NAME HookCoexistence COMMAND RenderPlanTests)
@@ -70,7 +70,7 @@ if(BUILD_TESTING)
   endif()
 
   add_executable(PaletteCacheTests
-    tests/PaletteCacheTests.cpp tests/GeometryPoolTests.cpp tests/ShaderSlotTests.cpp
+    tests/PaletteCacheTests.cpp tests/GeometryPoolTests.cpp
     tests/LightingBufferTests.cpp src/GeometryPool.cpp ${render_sources})
   target_include_directories(PaletteCacheTests PRIVATE src)
   target_compile_definitions(PaletteCacheTests PRIVATE SRO_DIAGNOSTICS $<$<BOOL:${SRO_CROWD_JOBS}>:SRO_CROWD_JOBS>)

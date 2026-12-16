@@ -1,11 +1,73 @@
 #include "RenderPlan.h"
+#include "MaterialCode.h"
 
+#include <array>
 #include <cstdio>
+#include <cstring>
 #include <initializer_list>
 
 namespace
 {
 	using namespace SkinPalettes;
+
+	bool CheckMaterialCode()
+	{
+		// Signatures of synthetic 0,1,...,N byte sequences, not game code.
+		constexpr MaterialSignature signature{
+			.calculation = 0xa54ac5bf0ea60ddeull,
+			.colour = 0xe6cb594c1a148ac5ull,
+			.redirect = 0xf1d584d007391e41ull
+		};
+		std::array<unsigned char, 0x300> code{};
+		std::array<unsigned char, 52 + 3 * sizeof(std::uintptr_t)> redirect{};
+		constexpr auto fill = [](auto* out, unsigned count) {
+			for (unsigned i = 0; i < count; ++i) {
+				out[i] = static_cast<unsigned char>(i);
+			}
+		};
+
+		const auto base = reinterpret_cast<std::uintptr_t>(code.data()) - 0x12F2500;
+		auto* colour = code.data() + 0x233;
+		fill(code.data(), 6);
+		fill(colour, 32);
+		if (!signature.Matches(base)) {
+			return false;
+		}
+		std::memset(colour, 0x90, 32);
+		if (signature.Matches(base)) {
+			return false;
+		}
+
+		// FF25 with zero displacement reads the target right after the jump.
+		std::memset(code.data(), 0, 6);
+		code[0] = 0xFF;
+		code[1] = 0x25;
+		if (signature.Matches(base)) {
+			return false;  // null target
+		}
+		const auto target = redirect.data();
+		std::memcpy(code.data() + 6, &target, sizeof(target));
+		fill(redirect.data(), 52);
+		const std::array operands{ base + 0x185E0F0, base + 0x12F2508, base + 0x12F25D6 };
+		std::memcpy(redirect.data() + 52, operands.data(), sizeof(operands));
+		if (!signature.Matches(base)) {
+			return false;
+		}
+		for (auto& byte : redirect) {
+			byte ^= 0x80;
+			if (signature.Matches(base)) {
+				return false;
+			}
+			byte ^= 0x80;
+		}
+
+		colour[31] = 0;
+		if (signature.Matches(base)) {
+			return false;
+		}
+		fill(colour, 32);
+		return !signature.Matches(base);
+	}
 
 	bool CheckCoexistence()
 	{
@@ -79,6 +141,10 @@ namespace
 
 int main()
 {
+	if (!CheckMaterialCode()) {
+		std::fputs("Material signature or relocation policy failed\n", stderr);
+		return 1;
+	}
 	if (!CheckCoexistence()) {
 		std::fputs("Shared hooks or independent renderer paths selected incorrectly\n", stderr);
 		return 1;

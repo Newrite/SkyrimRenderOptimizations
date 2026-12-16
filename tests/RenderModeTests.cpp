@@ -40,6 +40,7 @@ namespace
 	{
 		constexpr RenderPlan shared{
 			.palettes = true,
+			.allocator = true,
 			.materials = { true, true },
 			.passLoop = true
 		};
@@ -64,7 +65,8 @@ namespace
 
 		return control.Start(Mode::Constants, shared, out) && control.Begin() == Mode::Constants &&
 			Unavailable("mesh") && Unavailable("simd") && Unavailable("lookup") &&
-			Select(control, "off", Mode::Native) && Select(control, "utility", Mode::Utility) &&
+			Select(control, "off", Mode::Native) && Select(control, "pool", Mode::Pool) &&
+			Select(control, "utility", Mode::Utility) &&
 			Select(control, "draw", Mode::Draw) && Select(control, "constants", Mode::Constants);
 	}
 }

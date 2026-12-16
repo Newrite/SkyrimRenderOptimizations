@@ -22,52 +22,83 @@ namespace SkinPalettes
 
 	HRESULT GeometryPool::BeginDraw(ID3D11DeviceContext* context)
 	{
-		if (context_.Get() == context) {
-			return status_;
+		if (context_.Get() != context) {
+			slots_ = {};
+			spares_ = {};
+			count_ = 0;
+			cursor_ = 0;
+			grow_ = false;
+			device_.Reset();
+			context_ = context;
+			status_ = S_FALSE;
+
+			if (context) {
+				if (context->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) {
+					status_ = E_INVALIDARG;
+					return status_;
+				}
+				context->GetDevice(&device_);
+				status_ = S_OK;
+			}
 		}
 
-		spares_ = {};
-		cursor_ = 0;
-		device_.Reset();
-		context_ = context;
-		status_ = context ? CreateSpares() : S_FALSE;
-		if (FAILED(status_)) {
-			spares_ = {};
+		// No allocation under the shape lock, or on machines whose native
+		// pages keep up. Grow by at most one page per Draw after a stall.
+		if (status_ == S_OK && std::exchange(grow_, false)) {
+			status_ = AddSpare();
 		}
 		return status_;
 	}
 
-	HRESULT GeometryPool::CreateSpares()
+	HRESULT GeometryPool::AddSpare()
 	{
-		if (context_->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) {
-			return E_INVALIDARG;
+		Spare spare;
+		const auto buffer = device_->CreateBuffer(&bufferDesc, nullptr, &spare.buffer);
+		if (FAILED(buffer)) {
+			return buffer;
 		}
-
-		context_->GetDevice(&device_);
-		for (auto& spare : spares_) {
-			const auto buffer = device_->CreateBuffer(&bufferDesc, nullptr, &spare.buffer);
-			if (FAILED(buffer)) {
-				return buffer;
-			}
-			const auto query = device_->CreateQuery(&queryDesc, &spare.query);
-			if (FAILED(query)) {
-				return query;
-			}
+		const auto query = device_->CreateQuery(&queryDesc, &spare.query);
+		if (FAILED(query)) {
+			return query;
 		}
+		spares_[count_++] = std::move(spare);
 		return S_OK;
 	}
 
-	bool GeometryPool::Compatible(GeometryRing ring) const
+	HRESULT GeometryPool::Probe(ID3D11DeviceContext& context, ID3D11Query& query, BOOL& done)
+	{
+		return context.GetData(&query, &done, sizeof(done), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+	}
+
+	bool GeometryPool::SameSlots(GeometryRing ring) const
 	{
 		for (UINT i = 0; i < GeometryRing::slots; ++i) {
-			auto* buffer = ring.buffers[i];
-			auto* query = ring.queries[i];
-			if (!buffer || !query || ring.ready[i] > 1 ||
-				!BelongsTo(*buffer, device_.Get()) || !BelongsTo(*query, device_.Get())) {
+			if (slots_[i].buffer != ring.buffers[i] || slots_[i].query != ring.queries[i] ||
+				ring.ready[i] > 1) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool GeometryPool::AcceptSlots(GeometryRing ring)
+	{
+		if (slots_.front().buffer) {
+			return SameSlots(ring);
+		}
+
+		// Validate the initial resources once. Only our own exchanges may
+		// replace a pair while the context remains active.
+		for (UINT i = 0; i < GeometryRing::slots; ++i) {
+			slots_[i] = { ring.buffers[i], ring.queries[i] };
+		}
+		for (UINT i = 0; i < GeometryRing::slots; ++i) {
+			auto [buffer, query] = slots_[i];
+			if (!buffer || !query || !BelongsTo(*buffer, device_.Get()) || !BelongsTo(*query, device_.Get())) {
 				return false;
 			}
 			for (UINT j = 0; j < i; ++j) {
-				if (ring.buffers[j] == buffer || ring.queries[j] == query) {
+				if (slots_[j].buffer == buffer || slots_[j].query == query) {
 					return false;
 				}
 			}
@@ -83,30 +114,48 @@ namespace SkinPalettes
 				return false;
 			}
 		}
-		return true;
+		return SameSlots(ring);
 	}
 
-	GeometryPool::Rotation GeometryPool::BeforeAllocate(GeometryRing ring, UINT bytes)
+	GeometryPool::Rotation GeometryPool::AfterEnd(GeometryRing ring, ID3D11Asynchronous* ended, PollEvent& poll)
 	{
-		if (status_ != S_OK || !ring.Wraps(bytes)) {
+		if (status_ != S_OK) {
 			return Rotation::Native;
 		}
-		if (ring.current >= GeometryRing::slots || ring.ready[ring.current] != 1 || !Compatible(ring)) {
+		const auto generation = ring.generation;
+		const auto current = ring.current;
+		const auto used = ring.used;
+		const auto unchanged = [&] {
+			return ring.generation == generation && ring.context == context_.Get() &&
+				ring.current == current && ring.used == used && ring.ready[current] == 0;
+		};
+		if (current >= GeometryRing::slots || used > GeometryRing::capacity ||
+			ring.queries[current] != ended || !AcceptSlots(ring) || !unchanged()) {
 			status_ = E_INVALIDARG;
 			return Rotation::Incompatible;
 		}
 
-		const auto next = (ring.current + 1) % GeometryRing::slots;
+		const auto next = (current + 1) % GeometryRing::slots;
 		if (ring.ready[next]) {
 			return Rotation::Native;
 		}
 
-		for (std::size_t i = 0; i < spares_.size(); ++i) {
-			const auto index = (cursor_ + i) % spares_.size();
+		BOOL completed = FALSE;
+		const auto result = poll(*context_.Get(), *ring.queries[next], completed);
+		if (FAILED(result)) {
+			status_ = result;
+			return Rotation::QueryFailed;
+		}
+		if (result == S_OK && completed == TRUE) {
+			return Rotation::Native;
+		}
+
+		for (std::size_t i = 0; i < count_; ++i) {
+			const auto index = (cursor_ + i) % count_;
 			auto& spare = spares_[index];
 			if (spare.pending) {
 				BOOL done = FALSE;
-				const auto hr = context_->GetData(spare.query.Get(), &done, sizeof(done), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+				const auto hr = poll(*context_.Get(), *spare.query.Get(), done);
 				if (FAILED(hr)) {
 					status_ = hr;
 					return Rotation::QueryFailed;
@@ -116,18 +165,27 @@ namespace SkinPalettes
 				}
 			}
 
+			// GetData can pass through another plugin. Commit only if the
+			// renderer has not re-entered or replaced anything during polling.
+			if (!unchanged() || !SameSlots(ring) || ring.ready[next]) {
+				status_ = E_INVALIDARG;
+				return Rotation::Incompatible;
+			}
+
 			// Only replace the next slot, never the active one. Its pending
-			// event travels with the buffer. Skyrim still ends the current
-			// query, advances its cursor, maps, unmaps and binds as usual.
+			// event travels with the buffer. Skyrim still advances its cursor,
+			// maps, unmaps and binds as usual.
 			auto* buffer = spare.buffer.Detach();
 			auto* query = spare.query.Detach();
 			spare.buffer.Attach(std::exchange(ring.buffers[next], buffer));
 			spare.query.Attach(std::exchange(ring.queries[next], query));
 			spare.pending = true;
+			slots_[next] = { buffer, query };
+			cursor_ = (index + 1) % count_;
 			ring.ready[next] = 1;
-			cursor_ = (index + 1) % spares_.size();
 			return Rotation::Exchanged;
 		}
+		grow_ = count_ < spares_.size();
 		return Rotation::Exhausted;
 	}
 }

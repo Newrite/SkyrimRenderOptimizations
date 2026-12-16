@@ -1,4 +1,5 @@
 #include "PaletteHook.h"
+#include "GeometryCode.h"
 #include "GeometryPool.h"
 #include "GeometryReuse.h"
 #include "LightingHooks.h"
@@ -68,7 +69,9 @@ namespace SkinPalettes
 		decltype(&Sleep) originalSleep{};
 #endif
 
-		ID3D11DeviceContext* CurrentContext()
+		thread_local std::uint64_t retirementGeneration{};
+
+		ID3D11DeviceContext* const& CurrentContext()
 		{
 			return *reinterpret_cast<ID3D11DeviceContext**>(base + contextSlot);
 		}
@@ -77,11 +80,17 @@ namespace SkinPalettes
 
 		bool SupportsGeometryPool()
 		{
-			// Check the dynamic shape's allocate/copy/unmap sequence, allocator
-			// (including its Sleep call), unmap helper and native slot creation.
-			return MatchesCode(0x1308A31, 0x55, 0x9220840be08f3ee9ull) &&
-				MatchesCode(allocateTarget, 0x137, 0x76a778aa05c1499dull) &&
+			// Allocator including End and Sleep, slot creation, and all known
+			// consumers of the native vertex/index buffer array on 1.5.97.
+			return MatchesCode(allocateTarget, 0x137, 0x76a778aa05c1499dull) &&
 				MatchesCode(0xD6C9E0, 0x22, 0x81ebc26ddaa9b727ull) &&
+				MatchesCode(0xD6CA30, 0x22, 0xe1f2bc8b23035ff7ull) &&
+				MatchesCode(0xD6CAB0, 0x122, 0xca53ff7cd1d4055aull) &&
+				MatchesCode(0xD6CBE0, 0x278, 0xebf77aa6c12efc08ull) &&
+				MatchesCode(0xD6CE60, 0x2CA, 0x9fec858a14818a23ull) &&
+				MatchesCode(0xD6D5F0, 0x22, 0x27893b0c2f82591bull) &&
+				MatchesCode(0xD6D620, 0x12A, 0x32bdd4c74d1304f1ull) &&
+				MatchesCode(0xD6D750, 0x126, 0xa0443a1fd9fd4936ull) &&
 				MatchesCode(0xD7237C, 0x9C, 0x546600046dffd3c8ull) &&
 				*reinterpret_cast<decltype(&Sleep)*>(base + sleepImport) != nullptr;
 		}
@@ -94,7 +103,8 @@ namespace SkinPalettes
 				std::span<ID3D11Query*, n>(reinterpret_cast<ID3D11Query**>(base + 0x3026168), n),
 				std::span<std::uint8_t, n>(reinterpret_cast<std::uint8_t*>(base + 0x3026164), n),
 				*reinterpret_cast<const UINT*>(base + 0x3025F30),
-				*reinterpret_cast<const UINT*>(base + 0x3025F34)
+				*reinterpret_cast<const UINT*>(base + 0x3025F34),
+				CurrentContext(), retirementGeneration
 			};
 		}
 
@@ -319,19 +329,22 @@ namespace SkinPalettes
 			ShaderSlots<RE::BSGraphics::PixelShader> pixelSlots_;
 		};
 
-		HookSites InspectRenderer()
+		HookSites InspectRenderer(std::uintptr_t sco)
 		{
+			constexpr GeometrySignature scoUpload{ 0xa2c6dd1b2038d3baull };
+			constexpr std::uintptr_t uploadBlock = 0x1308A31;
+			const bool stockUpload = MatchesCode(uploadBlock, 0x55, 0x9220840be08f3ee9ull);
+			const bool knownUpload = stockUpload || scoUpload.Matches(base + uploadBlock, sco);
 			constexpr std::array<unsigned char, 5> stockDraw{ 0xE8, 0x2E, 0, 0, 0 };
 			return {
 				.draw = std::memcmp(reinterpret_cast<const void*>(base + drawCall), stockDraw.data(), stockDraw.size()) == 0,
 				.palette = MatchesCode(0x131F630, 0x17B, 0x17ee202aa4c5e8ddull) &&
 					MatchesCode(0xD6FFD0, 0x79, 0xfe1c5cdc4dba72c3ull),
 				.pose = SupportsPoseReplacement(),
-				.allocator = SupportsGeometryPool(),
-				.mesh = MatchesCode(lockShape, 0x24, 0xd65ac7adb8b3d006ull) &&
+				.allocator = knownUpload && SupportsGeometryPool(),
+				.mesh = stockUpload && MatchesCode(lockShape, 0x24, 0xd65ac7adb8b3d006ull) &&
 					MatchesCode(unlockShape, 0x4E, 0x8248dc9234bca4b2ull) &&
-					MatchesCode(copyTarget, 0x60, 0x74d53685f791d05full) &&
-					MatchesCode(0xD6CAB0, 0x122, 0xca53ff7cd1d4055aull),
+					MatchesCode(copyTarget, 0x60, 0x74d53685f791d05full),
 				.lookup = SupportsLookup(),
 				.materials = LightingHooks::Supported(base),
 				.passLoop = MatchesPassLoop(base + passLoop)
@@ -382,6 +395,7 @@ namespace SkinPalettes
 #endif
 			bool TryReuse(void* shape, UINT& offset);
 			void RecordCopy(GeometryReuse::Bytes bytes);
+			void RetirePage(ID3D11DeviceContext* context, ID3D11Asynchronous* query);
 			void InvalidateGeometry() { geometry_.Invalidate(); }
 			bool TrySelect(RE::BSShader& shader, std::uint32_t vertex, std::uint32_t pixel, bool vertexOnly)
 			{
@@ -412,9 +426,7 @@ namespace SkinPalettes
 			PaletteCache cache_;
 			PoseExperiment pose_;
 			ShaderSelection selection_;
-#ifdef SRO_DIAGNOSTICS
 			GeometryPool pool_;
-#endif
 			GeometryReuse geometry_;
 #ifdef SRO_CROWD_CPU
 			using Scheduling = CrowdAffinity<SRO_CROWD_CPU>;
@@ -490,8 +502,16 @@ namespace SkinPalettes
 			if (reuseGeometry_) {
 				geometry_.Invalidate();
 			}
+
+			const bool reserve = plan_.allocator && (drawMode_ == Mode::Pool || drawMode_ >= Mode::Constants);
+			const auto previousStatus = pool_.Status();
+			const auto poolStatus = pool_.BeginDraw(reserve ? context_ : nullptr);
+			if (FAILED(poolStatus) && poolStatus != previousStatus) {
+				SKSE::log::warn("Dynamic geometry reserve unavailable, HRESULT {}", poolStatus);
+			}
 #ifdef SRO_DIAGNOSTICS
-			counts_.poolStatus = pool_.BeginDraw(drawMode_ == Mode::Pool ? context_ : nullptr);
+			counts_.poolStatus = poolStatus;
+			counts_.reservePages = pool_.Pages();
 			const auto start = Tick();
 #endif
 			active = this;
@@ -536,7 +556,7 @@ namespace SkinPalettes
 			if (counts_.shaders.mismatches) {
 				SKSE::log::warn("Shader slot hints disabled for this session, technique mismatch");
 			}
-			renderMode_.Finish(start, end, available_, originalAllocate != nullptr, counts_, pose_.Blocked());
+			renderMode_.Finish(start, end, available_, plan_.allocator, counts_, pose_.Blocked());
 #endif
 			return result;
 		}
@@ -640,31 +660,6 @@ namespace SkinPalettes
 		{
 			++counts_.requests;
 			counts_.bytes += bytes;
-			const auto ring = CurrentGeometryRing();
-			if (!ring.Wraps(bytes)) {
-				return;
-			}
-			++counts_.wraps;
-			if (counts_.poolStatus != S_OK || CurrentContext() != context_) {
-				return;
-			}
-
-			using Rotation = GeometryPool::Rotation;
-			switch (pool_.BeforeAllocate(ring, bytes)) {
-			case Rotation::Native:
-				break;
-			case Rotation::Exchanged:
-				++counts_.rotations;
-				break;
-			case Rotation::Exhausted:
-				++counts_.exhausted;
-				break;
-			case Rotation::Incompatible:
-			case Rotation::QueryFailed:
-				counts_.poolStatus = pool_.Status();
-				SKSE::log::warn("Dynamic geometry pool disabled, HRESULT {}", counts_.poolStatus);
-				break;
-			}
 		}
 
 		void Renderer::RecordSleep(std::int64_t ticks)
@@ -673,6 +668,27 @@ namespace SkinPalettes
 			counts_.sleepTicks += ticks;
 		}
 #endif
+
+		void Renderer::RetirePage(ID3D11DeviceContext* context, ID3D11Asynchronous* query)
+		{
+#ifdef SRO_DIAGNOSTICS
+			++counts_.wraps;
+#endif
+			if (pool_.Status() != S_OK || context != context_ || context != CurrentContext()) {
+				return;
+			}
+
+			const auto rotation = pool_.AfterEnd(CurrentGeometryRing(), query);
+			using Rotation = GeometryPool::Rotation;
+			if (rotation == Rotation::Incompatible || rotation == Rotation::QueryFailed) {
+				SKSE::log::warn("Dynamic geometry reserve disabled, HRESULT {}", pool_.Status());
+			}
+#ifdef SRO_DIAGNOSTICS
+			counts_.poolStatus = pool_.Status();
+			counts_.rotations += rotation == Rotation::Exchanged;
+			counts_.exhausted += rotation == Rotation::Exhausted;
+#endif
+		}
 
 		Result Renderer::Bind(RE::NiSkinInstance& skin)
 		{
@@ -780,9 +796,7 @@ namespace SkinPalettes
 		void* AllocateHook(void* owner, UINT bytes, UINT* offset)
 		{
 			if (active && offset && owner == reinterpret_cast<void*>(base + 0x3028490)) {
-				auto* outer = std::exchange(active, nullptr);
-				outer->BeforeAllocate(bytes);
-				active = outer;
+				active->BeforeAllocate(bytes);
 			}
 			return originalAllocate(owner, bytes, offset);
 		}
@@ -800,7 +814,16 @@ namespace SkinPalettes
 		void STDMETHODCALLTYPE EndGeometryPage(ID3D11DeviceContext* context, ID3D11Asynchronous* query)
 		{
 			renderer.InvalidateGeometry();
+
+			// End can itself be wrapped. Never exchange during a nested
+			// allocation, or if another End ran while retiring our page.
+			const auto retiring = ++retirementGeneration;
+			auto* outer = std::exchange(active, nullptr);
+			const auto restore = SKSE::stl::scope_exit([outer] { active = outer; });
 			context->End(query);
+			if (outer && retirementGeneration == retiring) {
+				outer->RetirePage(context, query);
+			}
 		}
 
 		bool ReuseGeometry(void* shape, UINT* offset)
@@ -897,10 +920,11 @@ namespace SkinPalettes
 		}
 
 		base = REL::Module::get().base();
-		const auto sites = InspectRenderer();
 		// All plugins have loaded by DataLoaded. CommonLib logs an error
 		// when GetPluginInfo is used to probe an absent optional plugin.
-		const auto owner = GetModuleHandleW(L"SkyrimCPUOptimizations.dll") ?
+		const auto sco = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(L"SkyrimCPUOptimizations.dll"));
+		const auto sites = InspectRenderer(sco);
+		const auto owner = sco ?
 			ShaderOwner::SkyrimCPUOptimizations : ShaderOwner::Local;
 		const auto plan = PlanHooks(sites, owner);
 		if (!plan.Any()) {
@@ -922,19 +946,21 @@ namespace SkinPalettes
 			trampoline.write_branch<6>(base + prepareCall + 5, reinterpret_cast<std::uintptr_t>(target));
 		}
 
-#ifdef SRO_DIAGNOSTICS
 		if (plan.allocator) {
-			originalAllocate = reinterpret_cast<Allocate>(base + allocateTarget);
+			trampoline.write_call<6>(base + endCall, EndGeometryPage);
+#ifdef SRO_DIAGNOSTICS
 			originalSleep = *reinterpret_cast<decltype(&Sleep)*>(base + sleepImport);
 			trampoline.write_call<6>(base + sleepCall, SleepHook);
-			trampoline.write_call<5>(base + allocateCall, AllocateHook);
-		}
 #endif
+		}
 		if (plan.mesh) {
+#ifdef SRO_DIAGNOSTICS
+			originalAllocate = reinterpret_cast<Allocate>(base + allocateTarget);
+			trampoline.write_call<5>(base + allocateCall, AllocateHook);
+#endif
 			auto* upload = trampoline.allocate(geometryBytes);
 			GeometryUpload geometry(upload);
 			FlushInstructionCache(GetCurrentProcess(), upload, geometry.getSize());
-			trampoline.write_call<6>(base + endCall, EndGeometryPage);
 			trampoline.write_call<5>(base + copyCall, CopyHook);
 			trampoline.write_branch<6>(base + shapeUpload, reinterpret_cast<std::uintptr_t>(upload));
 		}
@@ -955,8 +981,8 @@ namespace SkinPalettes
 
 		trampoline.write_call<5>(base + drawCall, DrawHook);
 		SKSE::log::info("Render hooks PID {} preset {} palettes={} poseCandidate={} mesh={} shaderLookup={} "
-			"reservedForSCO={} lightingMaterial={} utilityMaterial={} passHints={}",
+			"reservedForSCO={} lightingMaterial={} utilityMaterial={} passHints={} geometryReserve={}",
 			GetCurrentProcessId(), renderer.PresetName(), plan.palettes, plan.pose, plan.mesh, plan.lookup,
-			owner == ShaderOwner::SkyrimCPUOptimizations, plan.materials.lighting, plan.materials.utility, plan.passLoop);
+			owner == ShaderOwner::SkyrimCPUOptimizations, plan.materials.lighting, plan.materials.utility, plan.passLoop, plan.allocator);
 	}
 }

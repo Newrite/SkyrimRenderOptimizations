@@ -50,6 +50,7 @@ namespace SkinPalettes
 		int jobCount{};
 		std::int64_t sleepTicks{};
 		HRESULT poolStatus{ S_FALSE };
+		unsigned reservePages{};
 #endif
 	};
 
@@ -104,7 +105,7 @@ namespace SkinPalettes
 				"native_prepares,same_frame,simd_blocked,geometry_available,dynamic_requests,dynamic_bytes,"
 				"dynamic_wraps,pool_rotations,pool_exhausted,pool_status,buffer_sleeps,buffer_sleep_qpc,"
 				"mesh_hits,mesh_reused_bytes,selections,vs_hits,ps_hits,shader_mismatches,"
-				"lighting_writes,lighting_hits,lighting_binds,lighting_skips,lighting_error,lighting_recovery_error,crowd_cpu,preferred_jobs\n",
+				"lighting_writes,lighting_hits,lighting_binds,lighting_skips,lighting_error,lighting_recovery_error,crowd_cpu,preferred_jobs,reserve_pages\n",
 				file_.get());
 			if (written < 0 || std::fflush(file_.get()) != 0) {
 				return false;
@@ -142,7 +143,7 @@ namespace SkinPalettes
 
 			const auto written = std::fprintf(file_.get(), "%llu,%lld,%lld,%s,%d,%u,%u,%u,%u,%u,%u,"
 				"%u,%u,%u,%u,%u,%u,%d,%d,%u,%llu,%u,%u,%u,%ld,%u,%lld,%u,%llu,%u,%u,%u,%u,"
-				"%u,%u,%u,%u,%ld,%ld,%d,%d\n",
+				"%u,%u,%u,%u,%ld,%ld,%d,%d,%u\n",
 				draw_, start, end, ModeName(), static_cast<int>(available),
 				counts.calls, counts.uploads, counts.reusedPrevious, counts.drawHits, counts.crossDrawHits, counts.fallbacks,
 				counts.simdUpdates, counts.simdBones, counts.verified, counts.mismatches, counts.nativePrepares,
@@ -151,7 +152,7 @@ namespace SkinPalettes
 				counts.poolStatus, counts.sleeps, counts.sleepTicks, counts.reusedMeshes, counts.reusedBytes,
 				counts.shaders.selections, counts.shaders.vertexHits, counts.shaders.pixelHits, counts.shaders.mismatches,
 				counts.lighting.writes, counts.lighting.reused, counts.lighting.binds, counts.lighting.mismatchedLayout,
-				counts.lighting.uploadError, counts.lighting.recoveryError, counts.crowdCPU, counts.jobCount);
+				counts.lighting.uploadError, counts.lighting.recoveryError, counts.crowdCPU, counts.jobCount, counts.reservePages);
 			if (written < 0 || (draw_ % 60 == 0 && std::fflush(file_.get()) != 0)) {
 				file_.reset();
 				SKSE::log::warn("Palette diagnostics write failed");

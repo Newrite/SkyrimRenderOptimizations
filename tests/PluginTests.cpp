@@ -27,7 +27,7 @@ namespace
 		SKSE::PluginInfo info{};
 		if (!query(skse, &info) || info.infoVersion != SKSE::PluginInfo::kVersion ||
 			!info.name || info.name != expected || data->GetPluginName() != expected ||
-			info.version != REL::Version{ 1, 0, 2, 0 }.pack() || info.version != data->GetPluginVersion().pack() ||
+			info.version != REL::Version{ 1, 0, 3, 0 }.pack() || info.version != data->GetPluginVersion().pack() ||
 			data->compatibleVersions[0] != host.runtimeVersion || data->compatibleVersions[1] != 0) {
 			std::fputs("Incorrect 1.5.97 query or metadata\n", stderr);
 			return false;

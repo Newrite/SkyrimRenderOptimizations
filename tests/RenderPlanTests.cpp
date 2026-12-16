@@ -1,5 +1,6 @@
 #include "RenderPlan.h"
 #include "MaterialCode.h"
+#include "GeometryCode.h"
 
 #include <array>
 #include <cstdio>
@@ -9,6 +10,43 @@
 namespace
 {
 	using namespace SkinPalettes;
+
+	bool CheckGeometryCode()
+	{
+		std::array<unsigned char, 0x100> code{};
+		auto* stub = code.data();
+		auto* upload = code.data() + 16;
+		auto* target = code.data() + 128;
+		for (unsigned i = 0; i < 64; ++i) {
+			target[i] = static_cast<unsigned char>(i);
+		}
+		const auto module = reinterpret_cast<std::uintptr_t>(target) - 0xC320;
+		const GeometrySignature signature{ 0x8368214f77995ee5ull };
+		const auto address = reinterpret_cast<std::uintptr_t>(upload);
+
+		const unsigned char shape[]{ 0x48, 0x85, 0xC0, 0x74, 0x50, 0x49, 0x8B, 0xCD, 0x48,
+			0x8D, 0x54, 0x24, 0x54, 0xE8, 0, 0, 0, 0, 0xEB, 0x41 };
+		std::memcpy(upload, shape, sizeof(shape));
+		std::memset(upload + sizeof(shape), 0x90, 65);
+		const auto offset = static_cast<std::int32_t>(stub - (upload + 18));
+		std::memcpy(upload + 14, &offset, sizeof(offset));
+		stub[0] = 0xFF;
+		stub[1] = 0x25;
+		std::memcpy(stub + 6, &target, sizeof(target));
+
+		if (!signature.Matches(address, module) || signature.Matches(address, 0) ||
+			signature.Matches(address, module + 1)) {
+			return false;
+		}
+		for (const int index : { 0, 3, 5, 6, 11, 16, 29, 34, 35, 36, 100, 128, 191 }) {
+			code[index] ^= 1;
+			if (signature.Matches(address, module)) {
+				return false;
+			}
+			code[index] ^= 1;
+		}
+		return true;
+	}
 
 	bool CheckMaterialCode()
 	{
@@ -85,18 +123,25 @@ namespace
 		// SCO installs the mesh rewrite and transform multiply at load.
 		// Its shader listener may run either side of ours at DataLoaded.
 		auto shared = stock;
-		shared.allocator = false;
+		shared.mesh = false;
 		shared.pose = false;
 		for (bool lookupIsStock : { true, false }) {
 			shared.lookup = lookupIsStock;
 			const auto plan = PlanHooks(shared, ShaderOwner::SkyrimCPUOptimizations);
-			if (!plan.palettes || plan.pose || plan.mesh || plan.lookup ||
+			if (!plan.palettes || plan.pose || !plan.allocator || plan.mesh || plan.lookup ||
 				!plan.materials.lighting || !plan.materials.utility || !plan.passLoop) {
 				return false;
 			}
 		}
 
 		auto oneChanged = stock;
+		oneChanged.allocator = false;
+		const auto unknownRing = PlanHooks(oneChanged, ShaderOwner::Local);
+		if (unknownRing.allocator || unknownRing.mesh || !unknownRing.lookup || !unknownRing.pose) {
+			return false;
+		}
+
+		oneChanged = stock;
 		oneChanged.lookup = false;
 		oneChanged.materials.lighting = false;
 		const auto partial = PlanHooks(oneChanged, ShaderOwner::Local);
@@ -131,11 +176,7 @@ namespace
 		single.materials = {};
 		single.allocator = true;
 		const auto pool = PlanHooks(single, ShaderOwner::Local);
-#ifdef SRO_DIAGNOSTICS
 		return pool.Any() && pool.allocator && !pool.mesh;
-#else
-		return !pool.Any() && !pool.allocator && !pool.mesh;
-#endif
 	}
 }
 
@@ -149,6 +190,10 @@ int main()
 	}
 	std::puts("Shader replacement, removal, collision and resize passed");
 
+	if (!CheckGeometryCode()) {
+		std::fputs("Dynamic upload signature or owner check failed\n", stderr);
+		return 1;
+	}
 	if (!CheckMaterialCode()) {
 		std::fputs("Material signature or relocation policy failed\n", stderr);
 		return 1;

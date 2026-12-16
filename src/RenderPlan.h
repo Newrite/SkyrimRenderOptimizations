@@ -51,9 +51,7 @@ namespace SkinPalettes
 		return {
 			.palettes = sites.palette,
 			.pose = sites.palette && sites.pose,
-#ifdef SRO_DIAGNOSTICS
 			.allocator = sites.allocator,
-#endif
 			.mesh = sites.allocator && sites.mesh,
 			// SCO scans all SetShader callers at DataLoaded. Reserve the calls
 			// even if our listener runs first and they still contain stock bytes.

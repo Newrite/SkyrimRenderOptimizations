@@ -52,7 +52,28 @@ namespace
 
 		oneChanged = stock;
 		oneChanged.draw = false;
-		return !PlanHooks(oneChanged, ShaderOwner::Local).Any();
+		if (PlanHooks(oneChanged, ShaderOwner::Local).Any()) {
+			return false;
+		}
+
+		HookSites single{ .draw = true };
+		if (PlanHooks(single, ShaderOwner::Local).Any()) {
+			return false;
+		}
+		single.materials.lighting = true;
+		const auto lighting = PlanHooks(single, ShaderOwner::Local);
+		if (!lighting.Any() || !lighting.materials.lighting || lighting.materials.utility) {
+			return false;
+		}
+
+		single.materials = {};
+		single.allocator = true;
+		const auto pool = PlanHooks(single, ShaderOwner::Local);
+#ifdef SRO_DIAGNOSTICS
+		return pool.Any() && pool.allocator && !pool.mesh;
+#else
+		return !pool.Any() && !pool.allocator && !pool.mesh;
+#endif
 	}
 }
 

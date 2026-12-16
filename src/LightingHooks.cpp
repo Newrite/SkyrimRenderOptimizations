@@ -36,10 +36,6 @@ namespace SkinPalettes
 
 	void LightingHooks::BeginDraw(ID3D11DeviceContext* context, MaterialPaths requested, LightingUpload upload)
 	{
-		stats_ = {};
-		if (blocked_) {
-			context = nullptr;
-		}
 		auto* material = requested.lighting ? context : nullptr;
 		auto* utility = requested.utility ? context : nullptr;
 		materialVS_.BeginDraw(material, upload);
@@ -49,10 +45,11 @@ namespace SkinPalettes
 
 	LightingStats LightingHooks::FinishDraw()
 	{
-		if (FAILED(stats_.uploadError) || stats_.writes != stats_.binds) {
-			blocked_ = true;
-		}
-		return stats_;
+		LightingStats total;
+		materialVS_.FinishDraw(total);
+		materialPS_.FinishDraw(total);
+		utilityMaterialVS_.FinishDraw(total);
+		return total;
 	}
 
 	template <auto Stream>
@@ -60,8 +57,8 @@ namespace SkinPalettes
 		D3D11_MAP type, UINT flags, D3D11_MAPPED_SUBRESOURCE* output)
 	{
 		if (auto* active = Current()) {
-			auto& buffer = active->*Stream;
-			return buffer.Map(context, resource, sub, type, flags, output, active->stats_);
+			auto& stream = active->*Stream;
+			return stream.buffer.Map(context, resource, sub, type, flags, output, stream.stats);
 		}
 		return context->Map(resource, sub, type, flags, output);
 	}
@@ -70,8 +67,8 @@ namespace SkinPalettes
 	void STDMETHODCALLTYPE LightingHooks::UnmapConstant(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT sub)
 	{
 		if (auto* active = Current()) {
-			auto& buffer = active->*Stream;
-			buffer.Unmap(context, resource, sub, active->stats_);
+			auto& stream = active->*Stream;
+			stream.buffer.Unmap(context, resource, sub, stream.stats);
 		} else {
 			context->Unmap(resource, sub);
 		}
@@ -81,22 +78,30 @@ namespace SkinPalettes
 	ID3D11Buffer* LightingHooks::TakeConstant(ID3D11DeviceContext* context, ID3D11Buffer* original)
 	{
 		if (auto* active = Current()) {
-			auto& buffer = active->*Stream;
-			return buffer.Take(context, original, active->stats_);
+			auto& stream = active->*Stream;
+			return stream.buffer.Take(context, original, stream.stats);
 		}
 		return original;
 	}
 
 	template <auto Stream>
-	void STDMETHODCALLTYPE LightingHooks::BindVertex(ID3D11DeviceContext* context, UINT, UINT, ID3D11Buffer* const* buffers)
+	void STDMETHODCALLTYPE LightingHooks::BindVertex(ID3D11DeviceContext* context, UINT slot, UINT count, ID3D11Buffer* const* buffers)
 	{
+		if (slot != materialSlot || count != 1 || !buffers) {
+			TakeConstant<Stream>(context, nullptr);
+			return context->VSSetConstantBuffers(slot, count, buffers);
+		}
 		auto* selected = TakeConstant<Stream>(context, *buffers);
 		context->VSSetConstantBuffers(materialSlot, 1, &selected);
 	}
 
 	template <auto Stream>
-	void STDMETHODCALLTYPE LightingHooks::BindPixel(ID3D11DeviceContext* context, UINT, UINT, ID3D11Buffer* const* buffers)
+	void STDMETHODCALLTYPE LightingHooks::BindPixel(ID3D11DeviceContext* context, UINT slot, UINT count, ID3D11Buffer* const* buffers)
 	{
+		if (slot != materialSlot || count != 1 || !buffers) {
+			TakeConstant<Stream>(context, nullptr);
+			return context->PSSetConstantBuffers(slot, count, buffers);
+		}
 		auto* selected = TakeConstant<Stream>(context, *buffers);
 		context->PSSetConstantBuffers(materialSlot, 1, &selected);
 	}

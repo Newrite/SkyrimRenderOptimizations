@@ -133,7 +133,51 @@ namespace
 		}
 		std::memcpy(mapped.pData, data.data(), Bytes);
 		incompatible.Unmap(&context, native.Get(), 0, stats);
-		return stats.mismatchedLayout == 1 && incompatible.Take(&context, native.Get(), stats) == native.Get() &&
+		if (stats.mismatchedLayout != 1 || incompatible.Take(&context, native.Get(), stats) != native.Get() ||
+			!Readback(context, native.Get(), staging.Get(), data.data(), Bytes)) {
+			return false;
+		}
+
+		// If another hook changes the requested resource, a later native
+		// update of the old one must never consume the pending private bind.
+		const auto write = [&](std::byte value) {
+			if (FAILED(stream.Map(&context, native.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped, stats))) {
+				return false;
+			}
+			data.fill(value);
+			std::memcpy(mapped.pData, data.data(), Bytes);
+			stream.Unmap(&context, native.Get(), 0, stats);
+			return true;
+		};
+		if (!write(std::byte{ 0x55 }) || stream.Take(&context, replacement.Get(), stats) != replacement.Get() ||
+			!Readback(context, native.Get(), staging.Get(), data.data(), Bytes) || !write(std::byte{ 0x72 })) {
+			return false;
+		}
+		auto* selected = stream.Take(&context, native.Get(), stats);
+		if (selected != native.Get() || !Readback(context, selected, staging.Get(), data.data(), Bytes) ||
+			stats.uploadError != E_UNEXPECTED || FAILED(stats.recoveryError)) {
+			return false;
+		}
+
+		// If the bind never arrives, another map is also a publication boundary.
+		stats = {};
+		stream.BeginDraw(&context, upload);
+		if (!write(std::byte{ 0x15 }) || !write(std::byte{ 0x61 })) {
+			return false;
+		}
+		selected = stream.Take(&context, native.Get(), stats);
+		if (selected != native.Get() || !Readback(context, selected, staging.Get(), data.data(), Bytes) ||
+			stats.uploadError != E_UNEXPECTED || FAILED(stats.recoveryError)) {
+			return false;
+		}
+
+		stats = {};
+		stream.BeginDraw(&context, upload);
+		if (!write(std::byte{ 0x21 })) {
+			return false;
+		}
+		stream.FinishDraw(stats);
+		return stats.uploadError == E_UNEXPECTED && SUCCEEDED(stats.recoveryError) &&
 			Readback(context, native.Get(), staging.Get(), data.data(), Bytes);
 	}
 }

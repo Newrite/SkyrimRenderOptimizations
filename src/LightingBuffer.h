@@ -42,6 +42,9 @@ namespace SkinPalettes
 		HRESULT Map(ID3D11DeviceContext* context, ID3D11Resource* resource, UINT sub, D3D11_MAP type,
 			UINT flags, D3D11_MAPPED_SUBRESOURCE* output, LightingStats& stats)
 		{
+			if (phase_ == Phase::Ready) {
+				RecoverPending(stats);
+			}
 			if (!resource || !output || sub || flags || type != D3D11_MAP_WRITE_DISCARD ||
 				context != owner_.Get() || phase_ != Phase::Idle || FAILED(stats.uploadError)) {
 				return context->Map(resource, sub, type, flags, output);
@@ -97,7 +100,11 @@ namespace SkinPalettes
 		// constant buffer on every invocation, even after a cache hit.
 		ID3D11Buffer* Take(ID3D11DeviceContext* context, ID3D11Buffer* requested, LightingStats& stats)
 		{
-			if (phase_ != Phase::Ready || context != owner_.Get() || requested != source_.Get()) {
+			if (phase_ != Phase::Ready) {
+				return requested;
+			}
+			if (context != owner_.Get() || requested != source_.Get()) {
+				RecoverPending(stats);
 				return requested;
 			}
 			phase_ = Phase::Idle;
@@ -105,7 +112,28 @@ namespace SkinPalettes
 			return buffer_.Get();
 		}
 
+		void FinishDraw(LightingStats& stats)
+		{
+			if (phase_ == Phase::Ready) {
+				RecoverPending(stats);
+			} else if (phase_ == Phase::Writing) {
+				// No Unmap means that the scratch contents were never committed.
+				stats.uploadError = E_UNEXPECTED;
+				phase_ = Phase::Idle;
+			}
+		}
+
 	private:
+		void RecoverPending(LightingStats& stats)
+		{
+			// A missing or mismatched bind invalidates our assumption of a
+			// single consumer. Restore the last write before going native.
+			phase_ = Phase::Idle;
+			valid_ = false;
+			stats.uploadError = E_UNEXPECTED;
+			stats.recoveryError = WriteDiscard(*owner_.Get(), source_.Get(), previous_.data());
+		}
+
 		bool Accept(ID3D11Resource& resource, LightingStats& stats)
 		{
 			D3D11_RESOURCE_DIMENSION kind{};

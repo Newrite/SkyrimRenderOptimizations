@@ -55,6 +55,7 @@ include(CTest)
 if(BUILD_TESTING)
   add_executable(RenderPlanTests tests/RenderPlanTests.cpp)
   target_include_directories(RenderPlanTests PRIVATE src)
+  target_compile_definitions(RenderPlanTests PRIVATE $<$<BOOL:${SRO_DIAGNOSTICS}>:SRO_DIAGNOSTICS>)
   add_test(NAME HookCoexistence COMMAND RenderPlanTests)
 
   add_executable(PaletteCacheTests

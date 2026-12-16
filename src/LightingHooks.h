@@ -46,10 +46,42 @@ namespace SkinPalettes
 		template <auto Stream>
 		static void STDMETHODCALLTYPE BindPixel(ID3D11DeviceContext* context, UINT, UINT, ID3D11Buffer* const* buffers);
 
-		LightingBuffer<48> materialVS_;
-		LightingBuffer<240> materialPS_;
-		LightingBuffer<16> utilityMaterialVS_;
-		LightingStats stats_;
-		bool blocked_{};
+		// Each writer owns its failures. A changed material in one shader
+		// must not suppress an independent, verified stream in another.
+		template <UINT Bytes>
+		struct StreamState
+		{
+			LightingBuffer<Bytes> buffer;
+			LightingStats stats;
+			bool blocked{};
+
+			void BeginDraw(ID3D11DeviceContext* context, LightingUpload upload)
+			{
+				stats = {};
+				buffer.BeginDraw(blocked ? nullptr : context, upload);
+			}
+
+			void FinishDraw(LightingStats& total)
+			{
+				buffer.FinishDraw(stats);
+				if (FAILED(stats.uploadError) || stats.writes != stats.binds) {
+					blocked = true;
+					if (SUCCEEDED(total.uploadError) || FAILED(stats.recoveryError)) {
+						total.uploadError = stats.uploadError;
+						total.recoveryError = stats.recoveryError;
+					}
+				}
+				total.writes += stats.writes;
+				total.binds += stats.binds;
+#ifdef SRO_DIAGNOSTICS
+				total.reused += stats.reused;
+				total.mismatchedLayout += stats.mismatchedLayout;
+#endif
+			}
+		};
+
+		StreamState<48> materialVS_;
+		StreamState<240> materialPS_;
+		StreamState<16> utilityMaterialVS_;
 	};
 }

@@ -898,7 +898,9 @@ namespace SkinPalettes
 
 		base = REL::Module::get().base();
 		const auto sites = InspectRenderer();
-		const auto owner = SKSE::GetPluginInfo("SkyrimCPUOptimizations") || GetModuleHandleW(L"SkyrimCPUOptimizations.dll") ?
+		// All plugins have loaded by DataLoaded. CommonLib logs an error
+		// when GetPluginInfo is used to probe an absent optional plugin.
+		const auto owner = GetModuleHandleW(L"SkyrimCPUOptimizations.dll") ?
 			ShaderOwner::SkyrimCPUOptimizations : ShaderOwner::Local;
 		const auto plan = PlanHooks(sites, owner);
 		if (!plan.Any()) {

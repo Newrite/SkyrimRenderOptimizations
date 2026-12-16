@@ -25,26 +25,23 @@ namespace SkinPalettes
 		}
 	}
 
-	LightingHooks::Path LightingHooks::Supported(std::uintptr_t base)
+	MaterialPaths LightingHooks::Supported(std::uintptr_t base)
 	{
-		if (!SupportsMaterial(base)) {
-			return Path::Native;
-		}
 		// Include the padding consumed by the vertex-only tail jump.
-		if (!MatchesRenderCode(base + 0x130E890, 0x3C7, 0x9a9d1db351f1772eull)) {
-			return Path::Material;
-		}
-		return Path::Utility;
+		return {
+			.lighting = SupportsMaterial(base),
+			.utility = MatchesRenderCode(base + 0x130E890, 0x3C7, 0x9a9d1db351f1772eull)
+		};
 	}
 
-	void LightingHooks::BeginDraw(ID3D11DeviceContext* context, Path requested, LightingUpload upload)
+	void LightingHooks::BeginDraw(ID3D11DeviceContext* context, MaterialPaths requested, LightingUpload upload)
 	{
 		stats_ = {};
 		if (blocked_) {
 			context = nullptr;
 		}
-		auto* material = requested == Path::Native ? nullptr : context;
-		auto* utility = requested >= Path::Utility ? context : nullptr;
+		auto* material = requested.lighting ? context : nullptr;
+		auto* utility = requested.utility ? context : nullptr;
 		materialVS_.BeginDraw(material, upload);
 		materialPS_.BeginDraw(material, upload);
 		utilityMaterialVS_.BeginDraw(utility, upload);
@@ -106,23 +103,21 @@ namespace SkinPalettes
 
 	// In the verified shader bodies the six-byte Map and Unmap sequences
 	// include the vtable load. Each final bind uses exactly one buffer.
-	void LightingHooks::Install(SKSE::Trampoline& trampoline, std::uintptr_t base, Path supported)
+	void LightingHooks::Install(SKSE::Trampoline& trampoline, std::uintptr_t base, MaterialPaths supported)
 	{
-		if (supported == Path::Native) {
-			return;
+		if (supported.lighting) {
+			constexpr auto vs = &LightingHooks::materialVS_;
+			constexpr auto ps = &LightingHooks::materialPS_;
+			trampoline.write_call<6>(base + 0x12F2081, MapConstant<vs>);
+			trampoline.write_call<6>(base + 0x12F20BF, MapConstant<ps>);
+			trampoline.write_call<6>(base + 0x12F2AD4, UnmapConstant<vs>);
+			trampoline.write_call<6>(base + 0x12F2AED, UnmapConstant<ps>);
+			trampoline.write_call<6>(base + 0x12F2B06, BindVertex<vs>);
+			// Tail jump following the epilogue, retaining its REX.W prefix.
+			trampoline.write_branch<6>(base + 0x12F2B45, BindPixel<ps>);
 		}
 
-		constexpr auto vs = &LightingHooks::materialVS_;
-		constexpr auto ps = &LightingHooks::materialPS_;
-		trampoline.write_call<6>(base + 0x12F2081, MapConstant<vs>);
-		trampoline.write_call<6>(base + 0x12F20BF, MapConstant<ps>);
-		trampoline.write_call<6>(base + 0x12F2AD4, UnmapConstant<vs>);
-		trampoline.write_call<6>(base + 0x12F2AED, UnmapConstant<ps>);
-		trampoline.write_call<6>(base + 0x12F2B06, BindVertex<vs>);
-		// Tail jump following the epilogue, retaining its REX.W prefix.
-		trampoline.write_branch<6>(base + 0x12F2B45, BindPixel<ps>);
-
-		if (supported < Path::Utility) {
+		if (!supported.utility) {
 			return;
 		}
 

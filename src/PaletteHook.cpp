@@ -139,6 +139,7 @@ namespace SkinPalettes
 			{
 				if (state_ == State::Checking && previousMode_ == Mode::Simd && counts.verified) {
 					state_ = State::Ready;
+					SKSE::log::info("Palette SIMD enabled after {} verified poses", counts.verified);
 				}
 				if (counts.mismatches) {
 					SKSE::log::warn("Palette SIMD disabled for this session, pose or motion history mismatch");
@@ -305,47 +306,35 @@ namespace SkinPalettes
 			ShaderSlots<RE::BSGraphics::PixelShader> pixelSlots_;
 		};
 
-		LightingHooks::Path LightingPath(Mode mode)
+		HookSites InspectRenderer()
 		{
-			if (mode >= Mode::Utility) {
-				return LightingHooks::Path::Utility;
-			}
-			// Keep the existing "lighting" event and CSV name as a material-only alias.
-			return mode >= Mode::Material ? LightingHooks::Path::Material : LightingHooks::Path::Native;
+			constexpr std::array<unsigned char, 5> stockDraw{ 0xE8, 0x2E, 0, 0, 0 };
+			return {
+				.draw = std::memcmp(reinterpret_cast<const void*>(base + drawCall), stockDraw.data(), stockDraw.size()) == 0,
+				.palette = MatchesCode(0x131F630, 0x17B, 0x17ee202aa4c5e8ddull) &&
+					MatchesCode(0xD6FFD0, 0x79, 0xfe1c5cdc4dba72c3ull),
+				.pose = SupportsPoseReplacement(),
+				.allocator = SupportsGeometryPool(),
+				.mesh = MatchesCode(lockShape, 0x24, 0xd65ac7adb8b3d006ull) &&
+					MatchesCode(unlockShape, 0x4E, 0x8248dc9234bca4b2ull) &&
+					MatchesCode(copyTarget, 0x60, 0x74d53685f791d05full) &&
+					MatchesCode(0xD6CAB0, 0x122, 0xca53ff7cd1d4055aull),
+				.lookup = SupportsLookup(),
+				.materials = LightingHooks::Supported(base),
+				.passLoop = MatchesPassLoop(base + passLoop)
+			};
 		}
 
-		// Modes are exposed as a contiguous prefix of the event table.
-		// Check the dependency chain once for both the controls and hooks.
-		Mode LastSupported()
+		Mode StartupPreset()
 		{
-			if (!SupportsGeometryPool()) {
-				return Mode::Simd;
-			}
-			if (!MatchesCode(lockShape, 0x24, 0xd65ac7adb8b3d006ull) ||
-				!MatchesCode(unlockShape, 0x4E, 0x8248dc9234bca4b2ull) ||
-				!MatchesCode(copyTarget, 0x60, 0x74d53685f791d05full) ||
-				!MatchesCode(0xD6CAB0, 0x122, 0xca53ff7cd1d4055aull)) {
-				return Mode::Pool;
-			}
-			if (!SupportsLookup()) {
-				return Mode::Mesh;
-			}
-
-			const auto lighting = LightingHooks::Supported(base);
-			if (lighting == LightingHooks::Path::Utility) {
 #ifdef SRO_CROWD_JOBS
-				// GetNumJobThreads, GetJobThread and the thread ID comparison
-				// in ThreadIndByID on the checked 1.5.97 build.
-				const auto fastest = MatchesRenderCode(base + 0xC32140, 0x71, 0x342985da393ee65ull) ?
-					Mode::Jobs : Mode::Update;
+			// GetNumJobThreads, GetJobThread and the ThreadIndByID comparison.
+			return MatchesCode(0xC32140, 0x71, 0x342985da393ee65ull) ? Mode::Jobs : Mode::Update;
 #elif defined(SRO_CROWD_CPU)
-				constexpr auto fastest = Mode::Update;
+			return Mode::Update;
 #else
-				constexpr auto fastest = Mode::Constants;
+			return Mode::Constants;
 #endif
-				return MatchesPassLoop(base + passLoop) ? fastest : Mode::Utility;
-			}
-			return lighting == LightingHooks::Path::Material ? Mode::Lighting : Mode::Lookup;
 		}
 
 #ifdef SRO_CROWD_JOBS
@@ -386,13 +375,21 @@ namespace SkinPalettes
 				return selection_.TryBind(shader, vertex, pixel, vertexOnly, counts_);
 			}
 
-			RenderMode renderMode;
+			bool Start(const RenderPlan& plan)
+			{
+				plan_ = plan;
+				return renderMode_.Start(StartupPreset(), plan_);
+			}
+
+			const char* PresetName() const { return renderMode_.ModeName(); }
 			LightingHooks lighting;
 
 		private:
 			Result Bind(RE::NiSkinInstance& skin);
 
 			ID3D11DeviceContext* context_{};
+			RenderPlan plan_;
+			RenderMode renderMode_;
 			PaletteCache cache_;
 			PoseExperiment pose_;
 			ShaderSelection selection_;
@@ -452,24 +449,30 @@ namespace SkinPalettes
 		{
 			counts_ = {};
 			context_ = CurrentContext();
-			const auto selected = renderMode.Begin();
-			const auto path = LightingPath(selected);
-			const auto technique = path == LightingHooks::Path::Native ? selected : Mode::Lookup;
-			const bool mesh = technique == Mode::Mesh || technique == Mode::Audit || technique == Mode::Lookup;
-			const auto palette = selected == Mode::Pool || mesh ? Mode::Simd : selected;
-			available_ = cache_.BeginDraw(context_, palette);
-			drawMode_ = available_ ? selected : Mode::Native;
-			selection_.BeginDraw(available_ ? technique : Mode::Native);
-			const auto upload = selected == Mode::Constants || selected >= Mode::Update ?
+			const auto selected = renderMode_.Begin();
+			const bool immediate = context_ && context_->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE;
+			drawMode_ = immediate ? selected : Mode::Native;
+
+			const auto palette = drawMode_ >= Mode::Simd ? Mode::Simd : drawMode_;
+			available_ = plan_.palettes && cache_.BeginDraw(context_, palette);
+			pose_.BeginDraw(plan_.pose && available_ ? palette : Mode::Native);
+
+			const auto technique = drawMode_ >= Mode::Lookup ? Mode::Lookup : drawMode_;
+			selection_.BeginDraw(plan_.lookup ? technique : Mode::Native);
+			const MaterialPaths materials{
+				.lighting = plan_.materials.lighting && drawMode_ >= Mode::Material,
+				.utility = plan_.materials.utility && drawMode_ >= Mode::Utility
+			};
+			const auto upload = drawMode_ == Mode::Constants || drawMode_ >= Mode::Update ?
 				LightingUpload::Update : LightingUpload::Discard;
-			lighting.BeginDraw(available_ ? context_ : nullptr, path, upload);
-			reuseGeometry_ = mesh && available_;
+			lighting.BeginDraw(context_, materials, upload);
+
+			reuseGeometry_ = plan_.mesh && drawMode_ >= Mode::Mesh;
 			if (reuseGeometry_) {
 				geometry_.Invalidate();
 			}
-			pose_.BeginDraw(available_ ? palette : Mode::Native);
 #ifdef SRO_DIAGNOSTICS
-			counts_.poolStatus = pool_.BeginDraw(selected == Mode::Pool ? context_ : nullptr);
+			counts_.poolStatus = pool_.BeginDraw(drawMode_ == Mode::Pool ? context_ : nullptr);
 			const auto start = Tick();
 #endif
 			active = this;
@@ -481,7 +484,7 @@ namespace SkinPalettes
 			pose_.FinishDraw(counts_);
 			counts_.lighting = lighting.FinishDraw();
 #ifdef SRO_CROWD_CPU
-			const auto selection = drawMode_ >= Mode::Crowd ? Scheduling::Selection::Adaptive : Scheduling::Selection::Off;
+			const auto selection = available_ && drawMode_ >= Mode::Crowd ? Scheduling::Selection::Adaptive : Scheduling::Selection::Off;
 			const auto previous = scheduling_.Current();
 			switch (scheduling_.FinishDraw(selection, counts_.calls)) {
 			case Scheduling::Status::Preferred:
@@ -513,7 +516,7 @@ namespace SkinPalettes
 				SKSE::log::warn("Shader slot hints disabled for this session, technique mismatch");
 			}
 #ifdef SRO_DIAGNOSTICS
-			renderMode.Finish(start, end, available_, originalAllocate != nullptr, counts_, pose_.Blocked());
+			renderMode_.Finish(start, end, available_, originalAllocate != nullptr, counts_, pose_.Blocked());
 #endif
 			return result;
 		}
@@ -868,76 +871,70 @@ namespace SkinPalettes
 	void Install()
 	{
 		auto& trampoline = SKSE::GetTrampoline();
-		base = REL::Module::get().base();
-		constexpr std::array<unsigned char, 5> stockDraw{ 0xE8, 0x2E, 0, 0, 0 };
-		if (REL::Module::get().version() != REL::Version(1, 5, 97, 0) ||
-			trampoline.free_size() < trampolineBytes ||
-			std::memcmp(reinterpret_cast<const void*>(base + drawCall), stockDraw.data(), stockDraw.size()) != 0 ||
-			!MatchesCode(0x131F630, 0x17B, 0x17ee202aa4c5e8ddull) ||
-			!MatchesCode(0xD6FFD0, 0x79, 0xfe1c5cdc4dba72c3ull)) {
-			SKSE::log::warn("Palette cache unavailable, unsupported runtime, modified renderer or insufficient trampoline");
+		if (REL::Module::get().version() != REL::Version(1, 5, 97, 0) || trampoline.free_size() < trampolineBytes) {
+			SKSE::log::warn("Unsupported runtime or insufficient render trampoline");
 			return;
 		}
-		// Only diagnostics can change the active path after installation.
-#ifdef SRO_DIAGNOSTICS
-		const auto supported = LastSupported();
-#else
-		const auto supported = StartupMode(LastSupported());
-#endif
-		const auto lighting = LightingPath(supported);
-		if (!renderer.renderMode.Start(supported)) {
-			SKSE::log::warn("Palette cache unavailable, failed to initialize controls or CSV");
+
+		base = REL::Module::get().base();
+		const auto sites = InspectRenderer();
+		const auto owner = SKSE::GetPluginInfo("SkyrimCPUOptimizations") || GetModuleHandleW(L"SkyrimCPUOptimizations.dll") ?
+			ShaderOwner::SkyrimCPUOptimizations : ShaderOwner::Local;
+		const auto plan = PlanHooks(sites, owner);
+		if (!plan.Any()) {
+			SKSE::log::warn("No compatible render paths, draw site intact {}", sites.draw);
+			return;
+		}
+		if (!renderer.Start(plan)) {
+			SKSE::log::warn("Renderer disabled, failed to initialize controls or CSV");
 			return;
 		}
 
 		originalDraw = reinterpret_cast<Draw>(base + drawTarget);
-		originalPrepare = reinterpret_cast<Prepare>(base + prepareTarget);
-		auto* target = trampoline.allocate(continuationBytes);
-		Continuation continuation(target);
-		FlushInstructionCache(GetCurrentProcess(), target, continuation.getSize());
-		trampoline.write_call<5>(base + prepareCall, PrepareHook);
-		trampoline.write_branch<6>(base + prepareCall + 5, reinterpret_cast<std::uintptr_t>(target));
+		if (plan.palettes) {
+			originalPrepare = reinterpret_cast<Prepare>(base + prepareTarget);
+			auto* target = trampoline.allocate(continuationBytes);
+			Continuation continuation(target);
+			FlushInstructionCache(GetCurrentProcess(), target, continuation.getSize());
+			trampoline.write_call<5>(base + prepareCall, PrepareHook);
+			trampoline.write_branch<6>(base + prepareCall + 5, reinterpret_cast<std::uintptr_t>(target));
+		}
+
 #ifdef SRO_DIAGNOSTICS
-		if (supported >= Mode::Pool) {
+		if (plan.allocator) {
 			originalAllocate = reinterpret_cast<Allocate>(base + allocateTarget);
 			originalSleep = *reinterpret_cast<decltype(&Sleep)*>(base + sleepImport);
 			trampoline.write_call<6>(base + sleepCall, SleepHook);
 			trampoline.write_call<5>(base + allocateCall, AllocateHook);
-		} else {
-			SKSE::log::warn("Dynamic geometry hooks unavailable, renderer code changed");
 		}
 #endif
-		if (supported >= Mode::Mesh) {
+		if (plan.mesh) {
 			auto* upload = trampoline.allocate(geometryBytes);
 			GeometryUpload geometry(upload);
 			FlushInstructionCache(GetCurrentProcess(), upload, geometry.getSize());
 			trampoline.write_call<6>(base + endCall, EndGeometryPage);
 			trampoline.write_call<5>(base + copyCall, CopyHook);
 			trampoline.write_branch<6>(base + shapeUpload, reinterpret_cast<std::uintptr_t>(upload));
-		} else {
-			SKSE::log::warn("Dynamic mesh reuse unavailable, renderer code changed");
 		}
-		if (supported >= Mode::Lookup) {
+
+		if (plan.lookup) {
 			for (auto call : selectCalls) {
 				trampoline.write_call<5>(base + call, SelectHook);
 			}
-		} else {
-			SKSE::log::warn("Shader slot experiment unavailable, renderer code changed");
 		}
-		LightingHooks::Install(trampoline, base, lighting);
-		if (supported >= Mode::Hints) {
+
+		LightingHooks::Install(trampoline, base, plan.materials);
+		if (plan.passLoop) {
 			auto* memory = trampoline.allocate(passBytes);
 			PassLoop prefetch(memory);
 			FlushInstructionCache(GetCurrentProcess(), memory, prefetch.getSize());
 			trampoline.write_branch<6>(base + passLoop, reinterpret_cast<std::uintptr_t>(memory));
-		} else if (lighting == LightingHooks::Path::Utility) {
-			SKSE::log::warn("Render pass prefetch unavailable, group traversal changed");
 		}
-		if (lighting != LightingHooks::Path::Utility) {
-			SKSE::log::warn("Lighting hooks limited by renderer compatibility, highest mode {}", static_cast<int>(supported));
-		}
+
 		trampoline.write_call<5>(base + drawCall, DrawHook);
-		SKSE::log::info("Palette cache installed, initial mode {} with native validation, PID {}",
-			renderer.renderMode.ModeName(), GetCurrentProcessId());
+		SKSE::log::info("Render hooks PID {} preset {} palettes={} poseCandidate={} mesh={} shaderLookup={} "
+			"reservedForSCO={} lightingMaterial={} utilityMaterial={} passHints={}",
+			GetCurrentProcessId(), renderer.PresetName(), plan.palettes, plan.pose, plan.mesh, plan.lookup,
+			owner == ShaderOwner::SkyrimCPUOptimizations, plan.materials.lighting, plan.materials.utility, plan.passLoop);
 	}
 }

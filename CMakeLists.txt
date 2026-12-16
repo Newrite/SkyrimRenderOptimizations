@@ -53,6 +53,10 @@ install(FILES $<TARGET_PDB_FILE:SkyrimRenderOptimizations> DESTINATION symbols O
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(RenderPlanTests tests/RenderPlanTests.cpp)
+  target_include_directories(RenderPlanTests PRIVATE src)
+  add_test(NAME HookCoexistence COMMAND RenderPlanTests)
+
   add_executable(PaletteCacheTests
     tests/PaletteCacheTests.cpp tests/GeometryPoolTests.cpp tests/ShaderSlotTests.cpp
     tests/LightingBufferTests.cpp ${render_sources})

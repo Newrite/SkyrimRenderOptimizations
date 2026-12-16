@@ -1,6 +1,7 @@
 #pragma once
 
 #include "LightingBuffer.h"
+#include "RenderPlan.h"
 
 #include <cstdint>
 
@@ -16,12 +17,10 @@ namespace SkinPalettes
 	class LightingHooks
 	{
 	public:
-		enum class Path { Native, Material, Utility };
+		static MaterialPaths Supported(std::uintptr_t base);
+		static void Install(SKSE::Trampoline& trampoline, std::uintptr_t base, MaterialPaths supported);
 
-		static Path Supported(std::uintptr_t base);
-		static void Install(SKSE::Trampoline& trampoline, std::uintptr_t base, Path supported);
-
-		void BeginDraw(ID3D11DeviceContext* context, Path requested, LightingUpload upload);
+		void BeginDraw(ID3D11DeviceContext* context, MaterialPaths requested, LightingUpload upload);
 		LightingStats FinishDraw();
 
 	private:

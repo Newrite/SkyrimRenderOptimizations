@@ -2,6 +2,7 @@
 
 #include "LightingBuffer.h"
 #include "PaletteCache.h"
+#include "RenderPlan.h"
 
 #include <array>
 #include <cstdint>
@@ -66,9 +67,9 @@ namespace SkinPalettes
 		}
 #endif
 
-		bool Start(Mode lastSupported)
+		bool Start(Mode preset, const RenderPlan& plan)
 		{
-			mode_ = StartupMode(lastSupported);
+			mode_ = preset;
 #ifdef SRO_DIAGNOSTICS
 			auto directory = SKSE::log::log_directory();
 			if (!directory) {
@@ -76,13 +77,24 @@ namespace SkinPalettes
 			}
 
 			const auto pid = GetCurrentProcessId();
-			eventCount_ = static_cast<DWORD>(lastSupported) + 1;
-			for (std::size_t i = 0; i < eventCount_; ++i) {
+			const auto last = static_cast<std::size_t>(preset);
+			for (std::size_t i = 0; i <= last; ++i) {
+				const auto mode = static_cast<Mode>(i);
+				if (!Available(mode, plan)) {
+					continue;
+				}
+
 				const auto name = std::format("Local\\SkyEngine-Palette-{}-{}", pid, names[i]);
-				events_[i] = CreateEventA(nullptr, FALSE, FALSE, name.c_str());
-				if (!events_[i] || GetLastError() == ERROR_ALREADY_EXISTS) {
+				auto event = CreateEventA(nullptr, FALSE, FALSE, name.c_str());
+				if (!event || GetLastError() == ERROR_ALREADY_EXISTS) {
+					if (event) {
+						CloseHandle(event);
+					}
 					return false;
 				}
+
+				modes_[eventCount_] = mode;
+				events_[eventCount_++] = event;
 			}
 
 			const auto path = *directory / std::format("skyengine-palette-{}-{}.csv", pid, Tick());
@@ -109,7 +121,7 @@ namespace SkinPalettes
 #ifdef SRO_DIAGNOSTICS
 			const auto result = WaitForMultipleObjects(eventCount_, events_.data(), FALSE, 0);
 			if (result < eventCount_) {
-				mode_ = static_cast<Mode>(result);
+				mode_ = modes_[result];
 			} else if (result != WAIT_TIMEOUT) {
 				mode_ = Mode::Native;
 			}
@@ -150,7 +162,45 @@ namespace SkinPalettes
 		static_assert(static_cast<std::size_t>(Mode::Jobs) + 1 == names.size());
 		Mode mode_{ Mode::Native };
 #ifdef SRO_DIAGNOSTICS
+		// Presets are cumulative. Register named events only for the feature
+		// they add. An absent allocator no longer hides all later controls.
+		static bool Available(Mode mode, const RenderPlan& plan)
+		{
+			switch (mode) {
+			case Mode::Native:
+			case Mode::Constants:
+			case Mode::Update:
+				return true;
+			case Mode::Draw:
+			case Mode::Reuse:
+			case Mode::Crowd:
+			case Mode::Jobs:
+				return plan.palettes;
+			case Mode::Verify:
+			case Mode::Simd:
+				return plan.pose;
+			case Mode::Pool:
+				return plan.allocator;
+			case Mode::Mesh:
+				return plan.mesh;
+			case Mode::Audit:
+			case Mode::Lookup:
+				return plan.lookup;
+			case Mode::Material:
+			case Mode::Lighting:
+				return plan.materials.lighting;
+			case Mode::Utility:
+				return plan.materials.utility;
+			case Mode::Hints:
+				return plan.passLoop;
+			case Mode::Hot:
+				return plan.palettes;
+			}
+			return false;
+		}
+
 		std::array<HANDLE, names.size()> events_{};
+		std::array<Mode, names.size()> modes_{};
 		DWORD eventCount_{};
 		std::uint64_t draw_{};
 		std::unique_ptr<FILE, decltype(&std::fclose)> file_{ nullptr, std::fclose };

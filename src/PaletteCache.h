@@ -12,19 +12,6 @@ namespace SkinPalettes
 {
 	enum class Mode { Native, Draw, Reuse, Verify, Simd, Pool, Mesh, Audit, Lookup, Material, Lighting, Utility, Hints, Hot, Constants, Crowd, Update, Jobs };
 
-	// Only start the full path after verifying every hook in the chain.
-	// Keep the established SIMD startup for partial mod compatibility.
-	constexpr Mode StartupMode(Mode supported)
-	{
-		if (supported < Mode::Simd) {
-			return Mode::Native;
-		}
-		if (supported == Mode::Jobs || supported == Mode::Update || supported == Mode::Constants) {
-			return supported;
-		}
-		return Mode::Simd;
-	}
-
 	// Only the immediate render thread may use this cache. Skin addresses are
 	// lookup hints, never retained objects. Every reused range is byte-checked.
 	class PaletteCache

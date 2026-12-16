@@ -20,14 +20,6 @@ namespace
 	using Result = PaletteCache::Result;
 	namespace Pose = SkinPalettes::Pose;
 
-	static_assert(SkinPalettes::StartupMode(Mode::Native) == Mode::Native);
-	static_assert(SkinPalettes::StartupMode(Mode::Simd) == Mode::Simd);
-	static_assert(SkinPalettes::StartupMode(Mode::Pool) == Mode::Simd);
-	static_assert(SkinPalettes::StartupMode(Mode::Utility) == Mode::Simd);
-	static_assert(SkinPalettes::StartupMode(Mode::Constants) == Mode::Constants);
-	static_assert(SkinPalettes::StartupMode(Mode::Update) == Mode::Update);
-	static_assert(SkinPalettes::StartupMode(Mode::Jobs) == Mode::Jobs);
-
 	struct Transform
 	{
 		struct { float entry[3][3]; } rotate;

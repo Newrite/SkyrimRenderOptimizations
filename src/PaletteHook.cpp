@@ -3,6 +3,7 @@
 #include "GeometryReuse.h"
 #include "LightingHooks.h"
 #include "RenderCode.h"
+#include "RenderMode.h"
 #include "PaletteCache.h"
 #include "PaletteMath.h"
 #include "ShaderSlots.h"
@@ -25,11 +26,7 @@
 #include <xmmintrin.h>
 
 #include <array>
-#include <cstdio>
-#include <format>
 #include <cstring>
-#include <memory>
-#include <share.h>
 
 namespace SkinPalettes
 {
@@ -69,142 +66,7 @@ namespace SkinPalettes
 #ifdef SRO_DIAGNOSTICS
 		Allocate originalAllocate{};
 		decltype(&Sleep) originalSleep{};
-
-		std::int64_t Tick()
-		{
-			LARGE_INTEGER qpc;
-			QueryPerformanceCounter(&qpc);
-			return qpc.QuadPart;
-		}
 #endif
-
-		struct Counts
-		{
-			unsigned verified{}, mismatches{}, shaderMismatches{};
-			LightingStats lighting;
-#if defined(SRO_DIAGNOSTICS) || defined(SRO_CROWD_CPU)
-			unsigned calls{};
-#endif
-#ifdef SRO_DIAGNOSTICS
-			unsigned uploads{}, reusedPrevious{}, drawHits{}, crossDrawHits{}, fallbacks{};
-			unsigned simdUpdates{}, simdBones{}, nativePrepares{}, sameFrame{};
-			unsigned requests{}, wraps{}, rotations{}, exhausted{}, sleeps{};
-			std::uint64_t bytes{};
-			std::uint64_t reusedBytes{};
-			unsigned reusedMeshes{};
-			unsigned selections{}, vertexHits{}, pixelHits{};
-			int crowdCPU{ -1 };
-			int jobCount{};
-			std::int64_t sleepTicks{};
-			HRESULT poolStatus{ S_FALSE };
-#endif
-		};
-
-		// Only the render thread consumes the events and owns the CSV.
-		class RenderMode
-		{
-		public:
-#ifdef SRO_DIAGNOSTICS
-			~RenderMode()
-			{
-				for (auto event : events_) {
-					if (event) {
-						CloseHandle(event);
-					}
-				}
-			}
-#endif
-
-			bool Start(Mode lastSupported)
-			{
-				mode_ = StartupMode(lastSupported);
-#ifdef SRO_DIAGNOSTICS
-				auto directory = SKSE::log::log_directory();
-				if (!directory) {
-					return false;
-				}
-
-				const auto pid = GetCurrentProcessId();
-				eventCount_ = static_cast<DWORD>(lastSupported) + 1;
-				for (std::size_t i = 0; i < eventCount_; ++i) {
-					const auto name = std::format("Local\\SkyEngine-Palette-{}-{}", pid, names[i]);
-					events_[i] = CreateEventA(nullptr, FALSE, FALSE, name.c_str());
-					if (!events_[i] || GetLastError() == ERROR_ALREADY_EXISTS) {
-						return false;
-					}
-				}
-
-				const auto path = *directory / std::format("skyengine-palette-{}-{}.csv", pid, Tick());
-				file_.reset(_wfsopen(path.c_str(), L"wb", _SH_DENYWR));
-				if (!file_) {
-					return false;
-				}
-				return std::fputs("draw,start_qpc,end_qpc,mode,available,calls,uploads,reused_previous,"
-					"draw_hits,cross_draw_hits,fallbacks,simd_updates,simd_bones,verified,mismatches,"
-					"native_prepares,same_frame,simd_blocked,geometry_available,dynamic_requests,dynamic_bytes,"
-					"dynamic_wraps,pool_rotations,pool_exhausted,pool_status,buffer_sleeps,buffer_sleep_qpc,"
-					"mesh_hits,mesh_reused_bytes,selections,vs_hits,ps_hits,shader_mismatches,"
-					"lighting_writes,lighting_hits,lighting_binds,lighting_skips,lighting_error,lighting_recovery_error,crowd_cpu,preferred_jobs\n",
-					file_.get()) >= 0;
-#else
-				return true;
-#endif
-			}
-
-			const char* ModeName() const { return names[static_cast<std::size_t>(mode_)]; }
-
-			Mode Begin()
-			{
-#ifdef SRO_DIAGNOSTICS
-				const auto result = WaitForMultipleObjects(eventCount_, events_.data(), FALSE, 0);
-				if (result < eventCount_) {
-					mode_ = static_cast<Mode>(result);
-				} else if (result != WAIT_TIMEOUT) {
-					mode_ = Mode::Native;
-				}
-#endif
-				return mode_;
-			}
-
-#ifdef SRO_DIAGNOSTICS
-			void Finish(std::int64_t start, std::int64_t end, bool available, const Counts& counts, bool blocked)
-			{
-				++draw_;
-				if (!file_) {
-					return;
-				}
-
-				const auto written = std::fprintf(file_.get(), "%llu,%lld,%lld,%s,%d,%u,%u,%u,%u,%u,%u,"
-					"%u,%u,%u,%u,%u,%u,%d,%d,%u,%llu,%u,%u,%u,%ld,%u,%lld,%u,%llu,%u,%u,%u,%u,"
-					"%u,%u,%u,%u,%ld,%ld,%d,%d\n",
-					draw_, start, end, ModeName(), static_cast<int>(available),
-					counts.calls, counts.uploads, counts.reusedPrevious, counts.drawHits, counts.crossDrawHits, counts.fallbacks,
-					counts.simdUpdates, counts.simdBones, counts.verified, counts.mismatches, counts.nativePrepares,
-					counts.sameFrame, static_cast<int>(blocked), static_cast<int>(originalAllocate != nullptr),
-					counts.requests, counts.bytes, counts.wraps, counts.rotations, counts.exhausted,
-					counts.poolStatus, counts.sleeps, counts.sleepTicks, counts.reusedMeshes, counts.reusedBytes,
-					counts.selections, counts.vertexHits, counts.pixelHits, counts.shaderMismatches,
-					counts.lighting.writes, counts.lighting.reused, counts.lighting.binds, counts.lighting.mismatchedLayout,
-					counts.lighting.uploadError, counts.lighting.recoveryError, counts.crowdCPU, counts.jobCount);
-				if (written < 0 || (draw_ % 60 == 0 && std::fflush(file_.get()) != 0)) {
-					file_.reset();
-					SKSE::log::warn("Palette diagnostics write failed");
-				}
-			}
-#endif
-
-		private:
-			static constexpr std::array names{ "off", "draw", "reuse", "verify", "simd", "pool", "mesh",
-				"audit", "lookup", "material", "lighting", "utility", "hints", "hot", "constants", "crowd", "update", "jobs" };
-			static_assert(static_cast<std::size_t>(Mode::Jobs) + 1 == names.size());
-			Mode mode_{ Mode::Native };
-#ifdef SRO_DIAGNOSTICS
-			std::array<HANDLE, names.size()> events_{};
-			DWORD eventCount_{};
-			std::uint64_t draw_{};
-			std::unique_ptr<FILE, decltype(&std::fclose)> file_{ nullptr, std::fclose };
-#endif
-		};
 
 		ID3D11DeviceContext* CurrentContext()
 		{
@@ -651,7 +513,7 @@ namespace SkinPalettes
 				SKSE::log::warn("Shader slot hints disabled for this session, technique mismatch");
 			}
 #ifdef SRO_DIAGNOSTICS
-			renderMode.Finish(start, end, available_, counts_, pose_.Blocked());
+			renderMode.Finish(start, end, available_, originalAllocate != nullptr, counts_, pose_.Blocked());
 #endif
 			return result;
 		}

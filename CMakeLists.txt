@@ -32,12 +32,13 @@ if(NOT CommonLibSSE_FOUND)
   FetchContent_MakeAvailable(CommonLibSSE)
 endif()
 find_package(xbyak CONFIG REQUIRED)
-set(render_sources src/PaletteCache.cpp src/GeometryPool.cpp src/GeometryMatchAVX2.cpp)
+set(render_sources src/PaletteCache.cpp src/GeometryMatchAVX2.cpp)
 set_source_files_properties(src/GeometryMatchAVX2.cpp PROPERTIES
   SKIP_PRECOMPILE_HEADERS ON COMPILE_OPTIONS "/arch:AVX2")
 
 add_library(SkyrimRenderOptimizations SHARED
-  src/Plugin.cpp src/PaletteHook.cpp src/LightingHooks.cpp ${render_sources})
+  src/Plugin.cpp src/PaletteHook.cpp src/LightingHooks.cpp ${render_sources}
+  $<$<BOOL:${SRO_DIAGNOSTICS}>:src/GeometryPool.cpp>)
 target_link_libraries(SkyrimRenderOptimizations PRIVATE CommonLibSSE::CommonLibSSE xbyak::xbyak d3d11)
 target_compile_options(SkyrimRenderOptimizations PRIVATE /utf-8 /bigobj /Zi /EHsc)
 target_link_options(SkyrimRenderOptimizations PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF)
@@ -69,7 +70,7 @@ if(BUILD_TESTING)
 
   add_executable(PaletteCacheTests
     tests/PaletteCacheTests.cpp tests/GeometryPoolTests.cpp tests/ShaderSlotTests.cpp
-    tests/LightingBufferTests.cpp ${render_sources})
+    tests/LightingBufferTests.cpp src/GeometryPool.cpp ${render_sources})
   target_include_directories(PaletteCacheTests PRIVATE src)
   target_compile_definitions(PaletteCacheTests PRIVATE SRO_DIAGNOSTICS $<$<BOOL:${SRO_CROWD_JOBS}>:SRO_CROWD_JOBS>)
   target_link_libraries(PaletteCacheTests PRIVATE d3d11)

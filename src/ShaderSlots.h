@@ -16,14 +16,11 @@ namespace SkinPalettes
 	{
 	public:
 		template <class Set>
-		Shader* Find(const Set& table, std::uint32_t id)
-		{
-			unsigned ignored = 0;
-			return Find(table, id, ignored);
-		}
-
-		template <class Set>
+#ifdef SRO_DIAGNOSTICS
 		Shader* Find(const Set& table, std::uint32_t id, unsigned& hits)
+#else
+		Shader* Find(const Set& table, std::uint32_t id)
+#endif
 		{
 			// BSShaderTechniqueIDMap on SE 1.5.97 uses a BSTScatterTable of
 			// (shader*, next*) pairs. A null next means the union is inactive.
@@ -43,7 +40,9 @@ namespace SkinPalettes
 				if (Read<std::uintptr_t>(entry + sizeof(void*))) {
 					auto* shader = Read<Shader*>(entry);
 					if (shader && shader->id == id) {
+#ifdef SRO_DIAGNOSTICS
 						++hits;
+#endif
 						return shader;
 					}
 				}

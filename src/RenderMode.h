@@ -25,11 +25,15 @@ namespace SkinPalettes
 		QueryPerformanceCounter(&qpc);
 		return qpc.QuadPart;
 	}
+	struct ShaderStats
+	{
+		unsigned selections{}, vertexHits{}, pixelHits{}, mismatches{};
+	};
 #endif
 
 	struct Counts
 	{
-		unsigned verified{}, mismatches{}, shaderMismatches{};
+		unsigned verified{}, mismatches{};
 		LightingStats lighting;
 #if defined(SRO_DIAGNOSTICS) || defined(SRO_CROWD_CPU)
 		unsigned calls{};
@@ -41,7 +45,7 @@ namespace SkinPalettes
 		std::uint64_t bytes{};
 		std::uint64_t reusedBytes{};
 		unsigned reusedMeshes{};
-		unsigned selections{}, vertexHits{}, pixelHits{};
+		ShaderStats shaders;
 		int crowdCPU{ -1 };
 		int jobCount{};
 		std::int64_t sleepTicks{};
@@ -145,7 +149,7 @@ namespace SkinPalettes
 				counts.sameFrame, static_cast<int>(blocked), static_cast<int>(tracksAllocator),
 				counts.requests, counts.bytes, counts.wraps, counts.rotations, counts.exhausted,
 				counts.poolStatus, counts.sleeps, counts.sleepTicks, counts.reusedMeshes, counts.reusedBytes,
-				counts.selections, counts.vertexHits, counts.pixelHits, counts.shaderMismatches,
+				counts.shaders.selections, counts.shaders.vertexHits, counts.shaders.pixelHits, counts.shaders.mismatches,
 				counts.lighting.writes, counts.lighting.reused, counts.lighting.binds, counts.lighting.mismatchedLayout,
 				counts.lighting.uploadError, counts.lighting.recoveryError, counts.crowdCPU, counts.jobCount);
 			if (written < 0 || (draw_ % 60 == 0 && std::fflush(file_.get()) != 0)) {

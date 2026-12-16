@@ -247,36 +247,46 @@ namespace SkinPalettes
 		public:
 			void BeginDraw(Mode mode)
 			{
+#ifdef SRO_DIAGNOSTICS
+				stats_ = {};
 				if (state_ == State::Blocked) {
 					return;
 				}
 				if (mode == Mode::Audit) {
 					state_ = State::Checking;
-				} else {
-					state_ = mode == Mode::Lookup ? State::Ready : State::Native;
+					return;
 				}
+#endif
+				state_ = mode == Mode::Lookup ? State::Ready : State::Native;
 			}
 
-			bool TryBind(RE::BSShader& shader, std::uint32_t vertex, std::uint32_t pixel, bool vertexOnly, Counts& counts)
+#ifdef SRO_DIAGNOSTICS
+			ShaderStats Stats() const { return stats_; }
+#endif
+
+			bool TryBind(RE::BSShader& shader, std::uint32_t vertex, std::uint32_t pixel, bool vertexOnly)
 			{
+#ifdef SRO_DIAGNOSTICS
 				if (state_ == State::Native || state_ == State::Blocked) {
 					return false;
 				}
 
-#ifdef SRO_DIAGNOSTICS
-				++counts.selections;
-				auto* vs = vertexSlots_.Find(shader.vertexShaders, vertex, counts.vertexHits);
-				auto* ps = vertexOnly ? nullptr : pixelSlots_.Find(shader.pixelShaders, pixel, counts.pixelHits);
-#else
-				auto* vs = vertexSlots_.Find(shader.vertexShaders, vertex);
-				auto* ps = vertexOnly ? nullptr : pixelSlots_.Find(shader.pixelShaders, pixel);
-#endif
+				++stats_.selections;
+				auto* vs = vertexSlots_.Find(shader.vertexShaders, vertex, stats_.vertexHits);
+				auto* ps = vertexOnly ? nullptr : pixelSlots_.Find(shader.pixelShaders, pixel, stats_.pixelHits);
 				if (state_ == State::Checking && (!IsCurrent(shader.vertexShaders, vertex, vs) ||
 					(!vertexOnly && !IsCurrent(shader.pixelShaders, pixel, ps)))) {
-					++counts.shaderMismatches;
+					++stats_.mismatches;
 					state_ = State::Blocked;
 					return false;
 				}
+#else
+				if (state_ != State::Ready) {
+					return false;
+				}
+				auto* vs = vertexSlots_.Find(shader.vertexShaders, vertex);
+				auto* ps = vertexOnly ? nullptr : pixelSlots_.Find(shader.pixelShaders, pixel);
+#endif
 				if (!vs || (!vertexOnly && !ps)) {
 					return false;
 				}
@@ -291,6 +301,7 @@ namespace SkinPalettes
 			}
 
 		private:
+#ifdef SRO_DIAGNOSTICS
 			template <class Set, class Shader>
 			static bool IsCurrent(const Set& table, std::uint32_t id, Shader* candidate)
 			{
@@ -300,6 +311,8 @@ namespace SkinPalettes
 				return it == table.end() ? !candidate : *it == candidate;
 			}
 
+			ShaderStats stats_;
+#endif
 			enum class State { Native, Checking, Ready, Blocked };
 			State state_{ State::Native };
 			ShaderSlots<RE::BSGraphics::VertexShader> vertexSlots_;
@@ -372,7 +385,7 @@ namespace SkinPalettes
 			void InvalidateGeometry() { geometry_.Invalidate(); }
 			bool TrySelect(RE::BSShader& shader, std::uint32_t vertex, std::uint32_t pixel, bool vertexOnly)
 			{
-				return selection_.TryBind(shader, vertex, pixel, vertexOnly, counts_);
+				return selection_.TryBind(shader, vertex, pixel, vertexOnly);
 			}
 
 			bool Start(const RenderPlan& plan)
@@ -518,10 +531,11 @@ namespace SkinPalettes
 				SKSE::log::warn("Lighting cache disabled: upload {}, restore {}, writes {}, binds {}",
 					stats.uploadError, stats.recoveryError, stats.writes, stats.binds);
 			}
-			if (counts_.shaderMismatches) {
+#ifdef SRO_DIAGNOSTICS
+			counts_.shaders = selection_.Stats();
+			if (counts_.shaders.mismatches) {
 				SKSE::log::warn("Shader slot hints disabled for this session, technique mismatch");
 			}
-#ifdef SRO_DIAGNOSTICS
 			renderMode_.Finish(start, end, available_, originalAllocate != nullptr, counts_, pose_.Blocked());
 #endif
 			return result;

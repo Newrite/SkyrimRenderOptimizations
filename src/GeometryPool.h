@@ -28,6 +28,7 @@ namespace SkinPalettes
 		}
 	};
 
+#ifdef SRO_DIAGNOSTICS
 	class GeometryPool
 	{
 	public:
@@ -60,4 +61,5 @@ namespace SkinPalettes
 		std::size_t cursor_{};
 		HRESULT status_{ S_FALSE };
 	};
+#endif
 }

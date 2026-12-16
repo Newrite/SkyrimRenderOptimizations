@@ -10,6 +10,7 @@
 #ifdef SRO_DIAGNOSTICS
 #	include <SKSE/SKSE.h>
 #	include <cstdio>
+#	include <filesystem>
 #	include <format>
 #	include <memory>
 #	include <share.h>
@@ -57,25 +58,17 @@ namespace SkinPalettes
 		RenderMode& operator=(const RenderMode&) = delete;
 
 #ifdef SRO_DIAGNOSTICS
-		~RenderMode()
-		{
-			for (auto event : events_) {
-				if (event) {
-					CloseHandle(event);
-				}
-			}
-		}
-#endif
+		~RenderMode() { Close(); }
 
-		bool Start(Mode preset, const RenderPlan& plan)
+		bool Start(Mode preset, const RenderPlan& plan, const std::filesystem::path& directory)
 		{
-			mode_ = preset;
-#ifdef SRO_DIAGNOSTICS
-			auto directory = SKSE::log::log_directory();
-			if (!directory) {
+			if (eventCount_) {
 				return false;
 			}
 
+			// A partial set of events would accept requests with no draw hook.
+			auto rollback = SKSE::stl::scope_exit([this] { Close(); });
+			mode_ = preset;
 			const auto pid = GetCurrentProcessId();
 			const auto last = static_cast<std::size_t>(preset);
 			for (std::size_t i = 0; i <= last; ++i) {
@@ -97,22 +90,28 @@ namespace SkinPalettes
 				events_[eventCount_++] = event;
 			}
 
-			const auto path = *directory / std::format("skyengine-palette-{}-{}.csv", pid, Tick());
+			const auto path = directory / std::format("skyengine-palette-{}-{}.csv", pid, Tick());
 			file_.reset(_wfsopen(path.c_str(), L"wb", _SH_DENYWR));
 			if (!file_) {
 				return false;
 			}
-			return std::fputs("draw,start_qpc,end_qpc,mode,available,calls,uploads,reused_previous,"
+			const auto written = std::fputs("draw,start_qpc,end_qpc,mode,available,calls,uploads,reused_previous,"
 				"draw_hits,cross_draw_hits,fallbacks,simd_updates,simd_bones,verified,mismatches,"
 				"native_prepares,same_frame,simd_blocked,geometry_available,dynamic_requests,dynamic_bytes,"
 				"dynamic_wraps,pool_rotations,pool_exhausted,pool_status,buffer_sleeps,buffer_sleep_qpc,"
 				"mesh_hits,mesh_reused_bytes,selections,vs_hits,ps_hits,shader_mismatches,"
 				"lighting_writes,lighting_hits,lighting_binds,lighting_skips,lighting_error,lighting_recovery_error,crowd_cpu,preferred_jobs\n",
-				file_.get()) >= 0;
-#else
+				file_.get());
+			if (written < 0 || std::fflush(file_.get()) != 0) {
+				return false;
+			}
+
+			rollback.release();
 			return true;
-#endif
 		}
+#else
+		void SetPreset(Mode preset) { mode_ = preset; }
+#endif
 
 		const char* ModeName() const { return names[static_cast<std::size_t>(mode_)]; }
 
@@ -162,6 +161,14 @@ namespace SkinPalettes
 		static_assert(static_cast<std::size_t>(Mode::Jobs) + 1 == names.size());
 		Mode mode_{ Mode::Native };
 #ifdef SRO_DIAGNOSTICS
+		void Close()
+		{
+			file_.reset();
+			while (eventCount_) {
+				CloseHandle(events_[--eventCount_]);
+			}
+		}
+
 		// Presets are cumulative. Register named events only for the feature
 		// they add. An absent allocator no longer hides all later controls.
 		static bool Available(Mode mode, const RenderPlan& plan)

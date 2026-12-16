@@ -378,7 +378,13 @@ namespace SkinPalettes
 			bool Start(const RenderPlan& plan)
 			{
 				plan_ = plan;
-				return renderMode_.Start(StartupPreset(), plan_);
+#ifdef SRO_DIAGNOSTICS
+				const auto directory = SKSE::log::log_directory();
+				return directory && renderMode_.Start(StartupPreset(), plan_, *directory);
+#else
+				renderMode_.SetPreset(StartupPreset());
+				return true;
+#endif
 			}
 
 			const char* PresetName() const { return renderMode_.ModeName(); }

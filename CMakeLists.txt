@@ -58,6 +58,15 @@ if(BUILD_TESTING)
   target_compile_definitions(RenderPlanTests PRIVATE $<$<BOOL:${SRO_DIAGNOSTICS}>:SRO_DIAGNOSTICS>)
   add_test(NAME HookCoexistence COMMAND RenderPlanTests)
 
+  if(SRO_DIAGNOSTICS)
+    add_executable(RenderModeTests tests/RenderModeTests.cpp)
+    target_include_directories(RenderModeTests PRIVATE src)
+    target_link_libraries(RenderModeTests PRIVATE CommonLibSSE::CommonLibSSE d3d11)
+    target_compile_definitions(RenderModeTests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN SRO_DIAGNOSTICS)
+    target_compile_options(RenderModeTests PRIVATE /bigobj /utf-8 /EHsc)
+    add_test(NAME DiagnosticControls COMMAND RenderModeTests)
+  endif()
+
   add_executable(PaletteCacheTests
     tests/PaletteCacheTests.cpp tests/GeometryPoolTests.cpp tests/ShaderSlotTests.cpp
     tests/LightingBufferTests.cpp ${render_sources})

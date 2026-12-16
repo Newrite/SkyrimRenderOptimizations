@@ -143,10 +143,7 @@ bool ExerciseLightingBuffers(ID3D11Device& device, ID3D11DeviceContext& context)
 	for (const auto upload : { LightingUpload::Discard, LightingUpload::Update }) {
 		if (!ExerciseStream<48, Stage::Vertex, 1>(device, context, upload) ||
 			!ExerciseStream<240, Stage::Pixel, 1>(device, context, upload) ||
-			!ExerciseStream<240, Stage::Vertex, 2>(device, context, upload) ||
-			!ExerciseStream<480, Stage::Pixel, 2>(device, context, upload) ||
-			!ExerciseStream<16, Stage::Vertex, 1>(device, context, upload) ||
-			!ExerciseStream<400, Stage::Pixel, 2>(device, context, upload)) {
+			!ExerciseStream<16, Stage::Vertex, 1>(device, context, upload)) {
 			return false;
 		}
 	}

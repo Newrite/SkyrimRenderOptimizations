@@ -6,7 +6,7 @@
 namespace
 {
 	constexpr auto name = "SkyrimRenderOptimizations";
-	constexpr REL::Version version{ 1, 0, 0, 0 };
+	constexpr REL::Version version{ 1, 0, 1, 0 };
 	constexpr REL::Version runtime{ 1, 5, 97, 0 };
 
 	bool Supported(const SKSE::QueryInterface* skse)

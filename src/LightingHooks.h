@@ -16,7 +16,7 @@ namespace SkinPalettes
 	class LightingHooks
 	{
 	public:
-		enum class Path { Native, Material, Geometry, Utility };
+		enum class Path { Native, Material, Utility };
 
 		static Path Supported(std::uintptr_t base);
 		static void Install(SKSE::Trampoline& trampoline, std::uintptr_t base, Path supported);
@@ -25,6 +25,10 @@ namespace SkinPalettes
 		LightingStats FinishDraw();
 
 	private:
+		// Substituting geometry buffers (slot 2) in either shader changes
+		// grass and terrain lighting with ENB. Only intercept materials.
+		static constexpr UINT materialSlot = 1;
+
 		static LightingHooks* Current();
 
 		template <auto Stream>
@@ -37,18 +41,15 @@ namespace SkinPalettes
 		template <auto Stream>
 		static ID3D11Buffer* TakeConstant(ID3D11DeviceContext* context, ID3D11Buffer* original);
 
-		template <auto Stream, UINT Slot>
+		template <auto Stream>
 		static void STDMETHODCALLTYPE BindVertex(ID3D11DeviceContext* context, UINT, UINT, ID3D11Buffer* const* buffers);
 
-		template <auto Stream, UINT Slot>
+		template <auto Stream>
 		static void STDMETHODCALLTYPE BindPixel(ID3D11DeviceContext* context, UINT, UINT, ID3D11Buffer* const* buffers);
 
 		LightingBuffer<48> materialVS_;
 		LightingBuffer<240> materialPS_;
-		LightingBuffer<240> geometryVS_;
-		LightingBuffer<480> geometryPS_;
 		LightingBuffer<16> utilityMaterialVS_;
-		LightingBuffer<400> utilityGeometryPS_;
 		LightingStats stats_;
 		bool blocked_{};
 	};

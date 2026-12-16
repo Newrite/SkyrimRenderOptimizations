@@ -448,10 +448,8 @@ namespace SkinPalettes
 			if (mode >= Mode::Utility) {
 				return LightingHooks::Path::Utility;
 			}
-			if (mode == Mode::Lighting) {
-				return LightingHooks::Path::Geometry;
-			}
-			return mode == Mode::Material ? LightingHooks::Path::Material : LightingHooks::Path::Native;
+			// Keep the existing "lighting" event and CSV name as a material-only alias.
+			return mode >= Mode::Material ? LightingHooks::Path::Material : LightingHooks::Path::Native;
 		}
 
 		// Modes are exposed as a contiguous prefix of the event table.
@@ -485,10 +483,7 @@ namespace SkinPalettes
 #endif
 				return MatchesPassLoop(base + passLoop) ? fastest : Mode::Utility;
 			}
-			if (lighting == LightingHooks::Path::Geometry) {
-				return Mode::Lighting;
-			}
-			return lighting == LightingHooks::Path::Material ? Mode::Material : Mode::Lookup;
+			return lighting == LightingHooks::Path::Material ? Mode::Lighting : Mode::Lookup;
 		}
 
 #ifdef SRO_CROWD_JOBS

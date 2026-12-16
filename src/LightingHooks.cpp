@@ -3,11 +3,40 @@
 
 #include <SKSE/Trampoline.h>
 #include <algorithm>
+#include <array>
+#include <cstring>
 
 namespace SkinPalettes
 {
 	namespace
 	{
+		// The observed material fix redirects one calculation. Check its
+		// complete instruction sequence and all three relocated operands.
+		// Both pointers are external to Skyrim's checked code range.
+		bool KnownMaterialFix(std::uintptr_t base)
+		{
+			const auto jump = base + 0x12F2500;
+			const auto* bytes = reinterpret_cast<const unsigned char*>(jump);
+			if (bytes[0] != 0xFF || bytes[1] != 0x25) {
+				return false;
+			}
+
+			std::int32_t displacement{};
+			std::memcpy(&displacement, bytes + 2, sizeof(displacement));
+			const auto targetSlot = reinterpret_cast<const void*>(jump + 6 + displacement);
+			const void* target{};
+			if (!ReadProcessMemory(GetCurrentProcess(), targetSlot, &target, sizeof(target), nullptr)) {
+				return false;
+			}
+
+			constexpr std::size_t instructions = 52;
+			const std::array expected{ base + 0x185E0F0, base + 0x12F2508, base + 0x12F25D6 };
+			std::array<std::byte, instructions + sizeof(expected)> fix{};
+			return ReadProcessMemory(GetCurrentProcess(), target, fix.data(), fix.size(), nullptr) &&
+				MatchesRenderCode(reinterpret_cast<std::uintptr_t>(fix.data()), instructions, 0xb97cdaba712f99e3ull) &&
+				std::memcmp(fix.data() + instructions, expected.data(), sizeof(expected)) == 0;
+		}
+
 		bool SupportsMaterial(std::uintptr_t base)
 		{
 			// Shader fixes in this setup replace one calculation with an
@@ -16,9 +45,8 @@ namespace SkinPalettes
 			const auto* code = reinterpret_cast<const unsigned char*>(base);
 			const auto* colour = code + 0x12F2733;
 			const bool moved = std::all_of(colour, colour + 32, [](unsigned char b) { return b == 0x90; });
-			const bool alternate = code[0x12F2500] == 0xFF && code[0x12F2501] == 0x25;
 			return MatchesRenderCode(base + 0x12F2020, 0x4E0, 0xc3737d8530c0979aull) &&
-				(alternate || MatchesRenderCode(base + 0x12F2500, 6, 0x27abf97c8d75b0feull)) &&
+				(MatchesRenderCode(base + 0x12F2500, 6, 0x27abf97c8d75b0feull) || KnownMaterialFix(base)) &&
 				MatchesRenderCode(base + 0x12F2506, 0x22D, 0xe3da29ba18458c06ull) &&
 				(moved || MatchesRenderCode(base + 0x12F2733, 32, 0x505f709a0ea44410ull)) &&
 				MatchesRenderCode(base + 0x12F2753, 0x3F8, 0x5daca36c4ed3e586ull);

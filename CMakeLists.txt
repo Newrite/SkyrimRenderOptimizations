@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(SkyrimRenderOptimizations VERSION 1.0.1 LANGUAGES CXX)
+project(SkyrimRenderOptimizations VERSION 1.0.2 LANGUAGES CXX)
 
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Use the MSVC x64 toolchain")
@@ -39,6 +39,7 @@ set_source_files_properties(src/GeometryMatchAVX2.cpp PROPERTIES
 add_library(SkyrimRenderOptimizations SHARED
   src/Plugin.cpp src/PaletteHook.cpp src/LightingHooks.cpp ${render_sources}
   $<$<BOOL:${SRO_DIAGNOSTICS}>:src/GeometryPool.cpp>)
+set_property(SOURCE src/Plugin.cpp APPEND PROPERTY COMPILE_DEFINITIONS SRO_VERSION="${PROJECT_VERSION}")
 target_link_libraries(SkyrimRenderOptimizations PRIVATE CommonLibSSE::CommonLibSSE xbyak::xbyak d3d11)
 target_compile_options(SkyrimRenderOptimizations PRIVATE /utf-8 /bigobj /Zi /EHsc)
 target_link_options(SkyrimRenderOptimizations PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF)

@@ -1,4 +1,5 @@
 #include "PaletteHook.h"
+#include "BoneLimitExtender.h"
 #include "GeometryCode.h"
 #include "GeometryPool.h"
 #include "GeometryReuse.h"
@@ -65,6 +66,9 @@ namespace SkinPalettes
 		using Copy = int (*)(void*, std::size_t, const void*, std::size_t);
 		using Result = PaletteCache::Result;
 		std::uintptr_t base{};
+#ifdef SRO_BONE_LIMIT_EXTENDER
+		bool boneLimitExtenderPalettes{};
+#endif
 		Draw originalDraw{};
 		Prepare originalPrepare{};
 #ifdef SRO_DIAGNOSTICS
@@ -370,12 +374,17 @@ namespace SkinPalettes
 			const bool ringCompatible = knownUpload && SupportsGeometryPool();
 			const bool meshCompatible = stockUpload && checkMesh();
 #endif
+			const bool stockPaletteSetter = CheckRenderRanges("palettes", base,
+				{ { paletteSetter, paletteSetterBytes, paletteSetterStockHash } });
+			const bool paletteBuffer = CheckRenderRanges("palettes", base, { { 0xD6FFD0, 0x79, 0xfe1c5cdc4dba72c3ull } });
+			bool palette = stockPaletteSetter && paletteBuffer;
+#ifdef SRO_BONE_LIMIT_EXTENDER
+			boneLimitExtenderPalettes = !stockPaletteSetter && paletteBuffer && SupportsBoneLimitExtender(base);
+			palette |= boneLimitExtenderPalettes;
+#endif
 			return {
 				.draw = draw,
-				.palette = CheckRenderRanges("palettes", base, {
-					{ 0x131F630, 0x17B, 0x17ee202aa4c5e8ddull },
-					{ 0xD6FFD0, 0x79, 0xfe1c5cdc4dba72c3ull }
-				}),
+				.palette = palette,
 				.pose = SupportsPoseReplacement(),
 				.allocator = knownUpload && ringCompatible,
 				.mesh = stockUpload && meshCompatible,
@@ -736,7 +745,13 @@ namespace SkinPalettes
 
 			auto& next = *reinterpret_cast<UINT*>(base + ringIndex);
 			auto** buffers = reinterpret_cast<ID3D11Buffer**>(base + ringBuffers);
-			if (next >= 4 || !buffers[next] || !buffers[(next + 1) & 3]) {
+			const auto index = next;
+			const bool hadNativeSlots = index < 4 && buffers[index] && buffers[(index + 1) & 3];
+			if (!hadNativeSlots
+#ifdef SRO_BONE_LIMIT_EXTENDER
+				&& !boneLimitExtenderPalettes
+#endif
+				) {
 				return Result::Fallback;
 			}
 
@@ -747,6 +762,13 @@ namespace SkinPalettes
 				}
 				const auto release = SKSE::stl::scope_exit([lock] { LeaveCriticalSection(lock); });
 				if (!HasBuffers(skin)) {
+#if defined(SRO_DIAGNOSTICS) && defined(SRO_BONE_LIMIT_EXTENDER)
+					constexpr auto stockBones = PaletteCache::nativeBufferBytes / Pose::bytesPerBone;
+					if (boneLimitExtenderPalettes &&
+						(skin.numMatrices > stockBones || (skin.skinData && skin.skinData->bones > stockBones))) {
+						++counts_.boneLimitOverStock;
+					}
+#endif
 					return Result::Fallback;
 				}
 
@@ -756,11 +778,34 @@ namespace SkinPalettes
 					{ static_cast<const std::byte*>(skin.prevBoneMatrices), size });
 			}
 
+#ifdef SRO_BONE_LIMIT_EXTENDER
+			if (boneLimitExtenderPalettes) {
+				// The extender can replace native buffers at any preceding
+				// draw. Re-read both slots after staging and check the current
+				// descriptor rather than retaining native COM objects.
+				const auto compatible = [](ID3D11Buffer* buffer) {
+					D3D11_BUFFER_DESC desc{};
+					if (buffer) {
+						buffer->GetDesc(&desc);
+					}
+					return AllowsBoneLimitBuffer(desc, PaletteCache::nativeBufferBytes);
+				};
+				if (index >= 4 || next != index || !compatible(buffers[index]) || !compatible(buffers[(index + 1) & 3])) {
+#	ifdef SRO_DIAGNOSTICS
+					++counts_.boneLimitRingFallbacks;
+#	endif
+					return Result::Fallback;
+				}
+			}
+#endif
 			const auto result = cache_.BindStaged();
 			if (result != Result::Fallback) {
 				// Mirror the two native slot allocations, including the final scratch pointer.
 				*reinterpret_cast<ID3D11Buffer**>(base + ringScratch) = buffers[(next + 1) & 3];
 				next = (next + 2) & 3;
+#if defined(SRO_DIAGNOSTICS) && defined(SRO_BONE_LIMIT_EXTENDER)
+				counts_.boneLimitOptimized += boneLimitExtenderPalettes;
+#endif
 			}
 			return result;
 		}

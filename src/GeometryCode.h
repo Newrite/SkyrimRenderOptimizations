@@ -1,6 +1,9 @@
 #pragma once
 
 #include "RenderCode.h"
+#ifdef SRO_INSTALL_DIAGNOSTICS
+#	include "InstallDiagnostics.h"
+#endif
 
 #include <Windows.h>
 #include <algorithm>
@@ -39,10 +42,15 @@ namespace SkinPalettes
 			std::uintptr_t target{};
 			std::memcpy(&target, jump.data() + sizeof(indirect), sizeof(target));
 			std::array<unsigned char, 64> body{};
-			return target == module + 0xC320 &&
-				ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(target),
-					body.data(), body.size(), nullptr) &&
-				MatchesRenderCode(reinterpret_cast<std::uintptr_t>(body.data()), body.size(), handler);
+			const bool targetMatches = target == module + 0xC320;
+			const bool read = targetMatches && ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(target),
+				body.data(), body.size(), nullptr) != FALSE;
+			const auto hash = read ? HashRenderCode(reinterpret_cast<std::uintptr_t>(body.data()), body.size()) : 0;
+#ifdef SRO_INSTALL_DIAGNOSTICS
+			ReportRedirectCheck("geometryUploadSCO", start + sizeof(prefix) - 1, target,
+				body.size(), handler, hash, read, targetMatches);
+#endif
+			return read && hash == handler;
 		}
 	};
 }

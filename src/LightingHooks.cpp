@@ -16,10 +16,22 @@ namespace SkinPalettes
 				.redirect = 0xb97cdaba712f99e3ull
 			};
 
+#ifdef SRO_INSTALL_DIAGNOSTICS
+			// Inspect all native intervals even if the relocation fails.
+			const bool surroundingCode = CheckRenderRanges("lightingMaterial", base, {
+				{ 0x12F2020, 0x4E0, 0xc3737d8530c0979aull },
+				{ 0x12F2506, 0x22D, 0xe3da29ba18458c06ull },
+				{ 0x12F2753, 0x3F8, 0x5daca36c4ed3e586ull }
+			});
+			const bool signatureMatched = signature.Matches(base);
+			ReportCodeSite("lightingMaterialRelocation", base + 0x12F2500, 6, signatureMatched);
+			return surroundingCode && signatureMatched;
+#else
 			return MatchesRenderCode(base + 0x12F2020, 0x4E0, 0xc3737d8530c0979aull) &&
 				signature.Matches(base) &&
 				MatchesRenderCode(base + 0x12F2506, 0x22D, 0xe3da29ba18458c06ull) &&
 				MatchesRenderCode(base + 0x12F2753, 0x3F8, 0x5daca36c4ed3e586ull);
+#endif
 		}
 	}
 
@@ -28,7 +40,7 @@ namespace SkinPalettes
 		// Include the padding consumed by the vertex-only tail jump.
 		return {
 			.lighting = SupportsMaterial(base),
-			.utility = MatchesRenderCode(base + 0x130E890, 0x3C7, 0x9a9d1db351f1772eull)
+			.utility = CheckRenderRanges("utilityMaterial", base, { { 0x130E890, 0x3C7, 0x9a9d1db351f1772eull } })
 		};
 	}
 

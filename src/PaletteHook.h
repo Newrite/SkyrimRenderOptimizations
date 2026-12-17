@@ -13,5 +13,5 @@ namespace SkinPalettes
 	inline constexpr std::size_t trampolineBytes =
 		7 * 14 + (5 + lightingSites) * 8 + continuationBytes + geometryBytes + passBytes;
 
-	void Install();
+	void Install(bool npcRenderProbe);
 }

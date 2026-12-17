@@ -2,6 +2,9 @@
 #include "GeometryCode.h"
 #include "GeometryPool.h"
 #include "GeometryReuse.h"
+#ifdef SRO_INSTALL_DIAGNOSTICS
+#	include "InstallDiagnostics.h"
+#endif
 #include "LightingHooks.h"
 #include "RenderCode.h"
 #include "RenderMode.h"
@@ -82,16 +85,18 @@ namespace SkinPalettes
 		{
 			// Allocator including End and Sleep, slot creation, and all known
 			// consumers of the native vertex/index buffer array on 1.5.97.
-			return MatchesCode(allocateTarget, 0x137, 0x76a778aa05c1499dull) &&
-				MatchesCode(0xD6C9E0, 0x22, 0x81ebc26ddaa9b727ull) &&
-				MatchesCode(0xD6CA30, 0x22, 0xe1f2bc8b23035ff7ull) &&
-				MatchesCode(0xD6CAB0, 0x122, 0xca53ff7cd1d4055aull) &&
-				MatchesCode(0xD6CBE0, 0x278, 0xebf77aa6c12efc08ull) &&
-				MatchesCode(0xD6CE60, 0x2CA, 0x9fec858a14818a23ull) &&
-				MatchesCode(0xD6D5F0, 0x22, 0x27893b0c2f82591bull) &&
-				MatchesCode(0xD6D620, 0x12A, 0x32bdd4c74d1304f1ull) &&
-				MatchesCode(0xD6D750, 0x126, 0xa0443a1fd9fd4936ull) &&
-				MatchesCode(0xD7237C, 0x9C, 0x546600046dffd3c8ull) &&
+			return CheckRenderRanges("geometryReserve", base, {
+				{ allocateTarget, 0x137, 0x76a778aa05c1499dull },
+				{ 0xD6C9E0, 0x22, 0x81ebc26ddaa9b727ull },
+				{ 0xD6CA30, 0x22, 0xe1f2bc8b23035ff7ull },
+				{ 0xD6CAB0, 0x122, 0xca53ff7cd1d4055aull },
+				{ 0xD6CBE0, 0x278, 0xebf77aa6c12efc08ull },
+				{ 0xD6CE60, 0x2CA, 0x9fec858a14818a23ull },
+				{ 0xD6D5F0, 0x22, 0x27893b0c2f82591bull },
+				{ 0xD6D620, 0x12A, 0x32bdd4c74d1304f1ull },
+				{ 0xD6D750, 0x126, 0xa0443a1fd9fd4936ull },
+				{ 0xD7237C, 0x9C, 0x546600046dffd3c8ull },
+			}) &&
 				*reinterpret_cast<decltype(&Sleep)*>(base + sleepImport) != nullptr;
 		}
 
@@ -111,9 +116,11 @@ namespace SkinPalettes
 		bool SupportsPoseReplacement()
 		{
 			// Check after plugins have loaded, including both math operators.
-			return MatchesCode(prepareTarget, 0x26E, 0xed8094d674bf895eull) &&
-				MatchesCode(0x2AB750, 0xF7, 0x16fb54bac8067471ull) &&
-				MatchesCode(0x185E80, 0x189, 0x369bc1e161ef67b1ull);
+			return CheckRenderRanges("poseCandidate", base, {
+				{ prepareTarget, 0x26E, 0xed8094d674bf895eull },
+				{ 0x2AB750, 0xF7, 0x16fb54bac8067471ull },
+				{ 0x185E80, 0x189, 0x369bc1e161ef67b1ull },
+			});
 		}
 
 		bool HasBuffers(const RE::NiSkinInstance& skin)
@@ -244,12 +251,14 @@ namespace SkinPalettes
 		bool SupportsLookup()
 		{
 			// SetupTechnique in the lighting, effect and utility shaders.
-			return MatchesCode(selectCalls[0], 5, 0xf30010feeda69b55ull) &&
-				MatchesCode(selectCalls[1], 5, 0x417790ec44662b75ull) &&
-				MatchesCode(selectCalls[2], 5, 0x77cde18d1605aa97ull) &&
-				MatchesCode(selectTarget, 0x106, 0x1c4788b86e77424dull) &&
-				MatchesCode(bindVertex, 14, 0xfdbda6f902326495ull) &&
-				MatchesCode(bindPixel, 14, 0x1d29c5ec8d3f09a9ull);
+			return CheckRenderRanges("shaderLookup", base, {
+				{ selectCalls[0], 5, 0xf30010feeda69b55ull },
+				{ selectCalls[1], 5, 0x417790ec44662b75ull },
+				{ selectCalls[2], 5, 0x77cde18d1605aa97ull },
+				{ selectTarget, 0x106, 0x1c4788b86e77424dull },
+				{ bindVertex, 14, 0xfdbda6f902326495ull },
+				{ bindPixel, 14, 0x1d29c5ec8d3f09a9ull },
+			});
 		}
 
 		class ShaderSelection
@@ -333,18 +342,43 @@ namespace SkinPalettes
 		{
 			constexpr GeometrySignature scoUpload{ 0xa2c6dd1b2038d3baull };
 			constexpr std::uintptr_t uploadBlock = 0x1308A31;
-			const bool stockUpload = MatchesCode(uploadBlock, 0x55, 0x9220840be08f3ee9ull);
+			const bool stockUpload = CheckRenderRanges("geometryUpload", base, { { uploadBlock, 0x55, 0x9220840be08f3ee9ull } });
 			const bool knownUpload = stockUpload || scoUpload.Matches(base + uploadBlock, sco);
 			constexpr std::array<unsigned char, 5> stockDraw{ 0xE8, 0x2E, 0, 0, 0 };
+			const bool draw = std::memcmp(reinterpret_cast<const void*>(base + drawCall), stockDraw.data(), stockDraw.size()) == 0;
+			constexpr auto checkMesh = [] {
+				return CheckRenderRanges("mesh", base, {
+					{ lockShape, 0x24, 0xd65ac7adb8b3d006ull },
+					{ unlockShape, 0x4E, 0x8248dc9234bca4b2ull },
+					{ copyTarget, 0x60, 0x74d53685f791d05full }
+				});
+			};
+#ifdef SRO_INSTALL_DIAGNOSTICS
+			const bool ringCompatible = SupportsGeometryPool();
+			const bool meshCompatible = checkMesh();
+			SKSE::log::info("SRO preflight stage=DataLoaded stockUpload={} knownUpload={} SCOloaded={} SleepImportPresent={} "
+				"geometryRingIndex={} geometryUsedBytes={} geometryReservePageBytes={}",
+				stockUpload, knownUpload, sco != 0, *reinterpret_cast<decltype(&Sleep)*>(base + sleepImport) != nullptr,
+				*reinterpret_cast<const UINT*>(base + 0x3025F30), *reinterpret_cast<const UINT*>(base + 0x3025F34),
+				GeometryRing::capacity);
+			CheckRenderRanges("draw", base, { { drawCall, 5, 0x76cc3cd6d46cc589ull } });
+			ReportSunSites(base);
+#	ifdef SRO_DISABLE_PASS_HINTS
+			MatchesPassLoop(base + passLoop);
+#	endif
+#else
+			const bool ringCompatible = knownUpload && SupportsGeometryPool();
+			const bool meshCompatible = stockUpload && checkMesh();
+#endif
 			return {
-				.draw = std::memcmp(reinterpret_cast<const void*>(base + drawCall), stockDraw.data(), stockDraw.size()) == 0,
-				.palette = MatchesCode(0x131F630, 0x17B, 0x17ee202aa4c5e8ddull) &&
-					MatchesCode(0xD6FFD0, 0x79, 0xfe1c5cdc4dba72c3ull),
+				.draw = draw,
+				.palette = CheckRenderRanges("palettes", base, {
+					{ 0x131F630, 0x17B, 0x17ee202aa4c5e8ddull },
+					{ 0xD6FFD0, 0x79, 0xfe1c5cdc4dba72c3ull }
+				}),
 				.pose = SupportsPoseReplacement(),
-				.allocator = knownUpload && SupportsGeometryPool(),
-				.mesh = stockUpload && MatchesCode(lockShape, 0x24, 0xd65ac7adb8b3d006ull) &&
-					MatchesCode(unlockShape, 0x4E, 0x8248dc9234bca4b2ull) &&
-					MatchesCode(copyTarget, 0x60, 0x74d53685f791d05full),
+				.allocator = knownUpload && ringCompatible,
+				.mesh = stockUpload && meshCompatible,
 				.lookup = SupportsLookup(),
 				.materials = LightingHooks::Supported(base),
 #ifdef SRO_DISABLE_PASS_HINTS
@@ -915,22 +949,49 @@ namespace SkinPalettes
 		return active ? &active->lighting : nullptr;
 	}
 
-	void Install()
+	void Install(bool npcRenderProbe)
 	{
 		auto& trampoline = SKSE::GetTrampoline();
-		if (REL::Module::get().version() != REL::Version(1, 5, 97, 0) || trampoline.free_size() < trampolineBytes) {
-			SKSE::log::warn("Unsupported runtime or insufficient render trampoline");
+		if (const auto version = REL::Module::get().version(); version != REL::Version(1, 5, 97, 0)) {
+			SKSE::log::warn("Unsupported render runtime {}", version.string());
 			return;
 		}
+		const bool hasTrampoline = trampoline.free_size() >= trampolineBytes;
+		if (npcRenderProbe) {
+			SKSE::log::warn("NpcRenderProbe loaded, skipping shared render hook sites");
+		}
+		if (!hasTrampoline) {
+			SKSE::log::warn("Insufficient render trampoline, remaining {} requested {}", trampoline.free_size(), trampolineBytes);
+		}
+#ifndef SRO_INSTALL_DIAGNOSTICS
+		if (npcRenderProbe || !hasTrampoline) {
+			return;
+		}
+#endif
 
 		base = REL::Module::get().base();
 		// All plugins have loaded by DataLoaded. CommonLib logs an error
 		// when GetPluginInfo is used to probe an absent optional plugin.
 		const auto sco = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(L"SkyrimCPUOptimizations.dll"));
-		const auto sites = InspectRenderer(sco);
+		const auto sites = [sco] {
+#ifdef SRO_INSTALL_DIAGNOSTICS
+			const InstallDiagnostics diagnostics(base);
+#endif
+			return InspectRenderer(sco);
+		}();
 		const auto owner = sco ?
 			ShaderOwner::SkyrimCPUOptimizations : ShaderOwner::Local;
 		const auto plan = PlanHooks(sites, owner);
+#ifdef SRO_INSTALL_DIAGNOSTICS
+		SKSE::log::info("SRO preflight stage=DataLoaded draw={} palettes={} pose={} allocator={} mesh={} lookup={} "
+			"lightingMaterial={} utilityMaterial={} passHints={} reservedForSCO={} anyPlan={} npcRenderProbe={} hasTrampoline={}",
+			sites.draw, sites.palette, sites.pose, sites.allocator, sites.mesh, sites.lookup,
+			sites.materials.lighting, sites.materials.utility, sites.passLoop,
+			owner == ShaderOwner::SkyrimCPUOptimizations, plan.Any(), npcRenderProbe, hasTrampoline);
+		if (npcRenderProbe || !hasTrampoline) {
+			return;
+		}
+#endif
 		if (!plan.Any()) {
 			SKSE::log::warn("No compatible render paths, draw site intact {}", sites.draw);
 			return;

@@ -17,11 +17,7 @@ namespace
 	void OnMessage(SKSE::MessagingInterface::Message* message)
 	{
 		if (message && message->type == SKSE::MessagingInterface::kDataLoaded) {
-			if (GetModuleHandleW(L"NpcRenderProbe.dll")) {
-				SKSE::log::warn("NpcRenderProbe loaded, skipping shared render hook sites");
-				return;
-			}
-			SkinPalettes::Install();
+			SkinPalettes::Install(GetModuleHandleW(L"NpcRenderProbe.dll") != nullptr);
 		}
 	}
 }

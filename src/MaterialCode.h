@@ -1,6 +1,9 @@
 #pragma once
 
 #include "RenderCode.h"
+#ifdef SRO_INSTALL_DIAGNOSTICS
+#	include "InstallDiagnostics.h"
+#endif
 
 #include <Windows.h>
 #include <algorithm>
@@ -24,8 +27,9 @@ namespace SkinPalettes
 			if (moved) {
 				return MatchesRedirect(base);
 			}
-			return MatchesRenderCode(base + 0x12F2500, 6, calculation) &&
-				MatchesRenderCode(base + 0x12F2733, 32, colour);
+			return CheckRenderRanges("lightingMaterialStock", base, {
+				{ 0x12F2500, 6, calculation }, { 0x12F2733, 32, colour }
+			});
 		}
 
 	private:
@@ -51,9 +55,14 @@ namespace SkinPalettes
 			constexpr std::size_t instructions = 52;
 			const std::array expected{ base + 0x185E0F0, base + 0x12F2508, base + 0x12F25D6 };
 			std::array<std::byte, instructions + sizeof(expected)> fix{};
-			return ReadProcessMemory(GetCurrentProcess(), target, fix.data(), fix.size(), nullptr) &&
-				MatchesRenderCode(reinterpret_cast<std::uintptr_t>(fix.data()), instructions, redirect) &&
-				std::memcmp(fix.data() + instructions, expected.data(), sizeof(expected)) == 0;
+			const bool read = ReadProcessMemory(GetCurrentProcess(), target, fix.data(), fix.size(), nullptr) != FALSE;
+			const auto hash = read ? HashRenderCode(reinterpret_cast<std::uintptr_t>(fix.data()), instructions) : 0;
+			const bool operands = read && std::memcmp(fix.data() + instructions, expected.data(), sizeof(expected)) == 0;
+#ifdef SRO_INSTALL_DIAGNOSTICS
+			ReportRedirectCheck("lightingMaterialRelocation", jump, reinterpret_cast<std::uintptr_t>(target),
+				instructions, redirect, hash, read, operands);
+#endif
+			return read && hash == redirect && operands;
 		}
 	};
 }

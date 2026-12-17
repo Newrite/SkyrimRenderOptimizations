@@ -347,7 +347,11 @@ namespace SkinPalettes
 					MatchesCode(copyTarget, 0x60, 0x74d53685f791d05full),
 				.lookup = SupportsLookup(),
 				.materials = LightingHooks::Supported(base),
+#ifdef SRO_DISABLE_PASS_HINTS
+				.passLoop = false
+#else
 				.passLoop = MatchesPassLoop(base + passLoop)
+#endif
 			};
 		}
 

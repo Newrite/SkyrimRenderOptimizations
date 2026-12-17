@@ -8,6 +8,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(SRO_DIAGNOSTICS "Build the render mode controls and per-draw CSV instrumentation" OFF)
+option(SRO_PASS_HINTS "Install the render pass prefetch hook" ON)
 set(SRO_CROWD_CPU "" CACHE STRING "Optional logical CPU for the main thread under heavy skinning load")
 option(SRO_CROWD_JOBS "Test separate BSJobs CPU sets on the measured 8-core layout" OFF)
 if(SRO_CROWD_JOBS AND NOT SRO_CROWD_CPU STREQUAL "8")
@@ -38,6 +39,9 @@ set_source_files_properties(src/GeometryMatchAVX2.cpp PROPERTIES
 
 add_library(SkyrimRenderOptimizations SHARED
   src/Plugin.cpp src/PaletteHook.cpp src/LightingHooks.cpp ${render_sources})
+if(NOT SRO_PASS_HINTS)
+  set_property(SOURCE src/PaletteHook.cpp APPEND PROPERTY COMPILE_DEFINITIONS SRO_DISABLE_PASS_HINTS)
+endif()
 set_property(SOURCE src/Plugin.cpp APPEND PROPERTY COMPILE_DEFINITIONS SRO_VERSION="${PROJECT_VERSION}")
 target_link_libraries(SkyrimRenderOptimizations PRIVATE CommonLibSSE::CommonLibSSE xbyak::xbyak d3d11)
 target_compile_options(SkyrimRenderOptimizations PRIVATE /utf-8 /bigobj /Zi /EHsc)

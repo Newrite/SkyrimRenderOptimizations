@@ -22,6 +22,8 @@ namespace SkinPalettes
 
 		static constexpr UINT bytesPerBone = 3 * 16;
 		static constexpr UINT nativeBufferBytes = 3840;
+		static constexpr UINT nativeBoneLimit = nativeBufferBytes / bytesPerBone;
+		static constexpr bool FitsNativeBoneCount(UINT count) { return count && count <= nativeBoneLimit; }
 
 		bool BeginDraw(ID3D11DeviceContext* context, Mode mode);
 		void PrefetchEntry(std::uintptr_t skin);
@@ -30,8 +32,11 @@ namespace SkinPalettes
 		// consumes the single pending submission after the lock is released.
 		void Stage(std::uintptr_t skin, Bytes current, Bytes previous);
 		[[nodiscard]] Result BindStaged();
+		[[nodiscard]] Result BindStagedAfter(bool (*commit)(), bool& commitRejected);
 
 	private:
+		template <bool CommitRequired>
+		[[nodiscard]] Result BindStagedImpl(bool (*commit)(), bool* commitRejected);
 		static constexpr UINT pageBytes = D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT * 16;
 		static constexpr UINT alignment = 16 * 16;  // 16 shader constants per D3D11.1 range
 

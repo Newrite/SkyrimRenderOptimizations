@@ -96,6 +96,16 @@ namespace SkinPalettes
 		return MatchesRenderCode(reinterpret_cast<std::uintptr_t>(normalized.data()), normalized.size(), paletteSetterStockHash);
 	}
 
+	bool MatchesBoneRingLifecycle(std::uintptr_t gameBase)
+	{
+		return CheckRenderRanges("boneLimitRingLifecycle", gameBase, {
+			{ 0xD720D0, 0x61, 0xe8505f11ac72bd34ull },
+			{ 0xD726A0, 0x33, 0x4c4271fbc19e1436ull },
+			{ 0xD72879, 5, 0x3f35e20febebb2a3ull },
+			{ 0xD69229, 5, 0xf690ae17b4abab19ull }
+		});
+	}
+
 	bool SupportsBoneLimitExtender(std::uintptr_t gameBase)
 	{
 		const auto module = GetModuleHandleW(L"skyrimbonelimitfix.dll");
@@ -110,6 +120,15 @@ namespace SkinPalettes
 			MatchesRenderCode(reinterpret_cast<std::uintptr_t>(handler.data()), handler.size(), 0xb74ea64f7a1f6044ull);
 		if (!codeMatches || !MatchesInstalledBuild(module)) {
 			SKSE::log::info("Bone Limit Extender palette path skipped, unverified executable or DLL");
+			return false;
+		}
+
+		// The stock renderer creates four 3840-byte slots before Main::Draw
+		// and releases them on shutdown. The recognized extender only grows
+		// these buffers. Check the original lifetime sites as well as the
+		// extender, so no compact upload relies on a raw COM descriptor read.
+		if (!MatchesBoneRingLifecycle(gameBase)) {
+			SKSE::log::info("Bone Limit Extender palette path skipped, unverified native ring lifecycle");
 			return false;
 		}
 

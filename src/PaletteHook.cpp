@@ -1,5 +1,8 @@
 #include "PaletteHook.h"
 #include "BoneLimitExtender.h"
+#ifdef SRO_BONE_LIMIT_EXTENDER
+#	include "BoneLimitRingGate.h"
+#endif
 #include "GeometryCode.h"
 #include "GeometryPool.h"
 #include "GeometryReuse.h"
@@ -68,6 +71,15 @@ namespace SkinPalettes
 		std::uintptr_t base{};
 #ifdef SRO_BONE_LIMIT_EXTENDER
 		bool boneLimitExtenderPalettes{};
+		BoneLimitRingGate boneLimitRing;
+
+		bool CommitBoneLimitRing()
+		{
+			auto& next = *reinterpret_cast<UINT*>(base + ringIndex);
+			std::span<ID3D11Buffer* const, 4> slots(reinterpret_cast<ID3D11Buffer**>(base + ringBuffers), 4);
+			auto& scratch = *reinterpret_cast<ID3D11Buffer**>(base + ringScratch);
+			return boneLimitRing.TryCommit(next, slots, scratch);
+		}
 #endif
 		Draw originalDraw{};
 		Prepare originalPrepare{};
@@ -131,9 +143,8 @@ namespace SkinPalettes
 		{
 			static_assert(Pose::bytesPerBone == PaletteCache::bytesPerBone);
 			const auto bones = skin.skinData ? skin.skinData->bones : 0;
-			return bones && skin.numMatrices == bones && skin.numRegisters == 3 &&
+			return PaletteCache::FitsNativeBoneCount(bones) && skin.numMatrices == bones && skin.numRegisters == 3 &&
 				bones <= skin.allocatedSize / PaletteCache::bytesPerBone &&
-				bones <= PaletteCache::nativeBufferBytes / PaletteCache::bytesPerBone &&
 				skin.boneMatrices && skin.prevBoneMatrices && skin.boneMatrices != skin.prevBoneMatrices;
 		}
 
@@ -379,8 +390,17 @@ namespace SkinPalettes
 			const bool paletteBuffer = CheckRenderRanges("palettes", base, { { 0xD6FFD0, 0x79, 0xfe1c5cdc4dba72c3ull } });
 			bool palette = stockPaletteSetter && paletteBuffer;
 #ifdef SRO_BONE_LIMIT_EXTENDER
-			boneLimitExtenderPalettes = !stockPaletteSetter && paletteBuffer && SupportsBoneLimitExtender(base);
-			palette |= boneLimitExtenderPalettes;
+			if (!stockPaletteSetter && paletteBuffer && GetModuleHandleW(L"skyrimbonelimitfix.dll")) {
+				const auto* game = RE::Main::GetSingleton();
+				const auto thread = GetCurrentThreadId();
+				if (!game || game->threadID != thread) {
+					SKSE::log::info("Bone Limit Extender palette path skipped, DataLoaded is not on the known render thread");
+				} else if (SupportsBoneLimitExtender(base)) {
+					boneLimitRing.SetOwner(thread);
+					boneLimitExtenderPalettes = true;
+					palette = true;
+				}
+			}
 #endif
 			return {
 				.draw = draw,
@@ -745,13 +765,14 @@ namespace SkinPalettes
 
 			auto& next = *reinterpret_cast<UINT*>(base + ringIndex);
 			auto** buffers = reinterpret_cast<ID3D11Buffer**>(base + ringBuffers);
-			const auto index = next;
-			const bool hadNativeSlots = index < 4 && buffers[index] && buffers[(index + 1) & 3];
-			if (!hadNativeSlots
 #ifdef SRO_BONE_LIMIT_EXTENDER
-				&& !boneLimitExtenderPalettes
+			if (boneLimitExtenderPalettes) {
+				if (!boneLimitRing.Allowed()) {
+					return Result::Fallback;
+				}
+			} else
 #endif
-				) {
+			if (next >= 4 || !buffers[next] || !buffers[(next + 1) & 3]) {
 				return Result::Fallback;
 			}
 
@@ -761,14 +782,15 @@ namespace SkinPalettes
 					return Result::Fallback;
 				}
 				const auto release = SKSE::stl::scope_exit([lock] { LeaveCriticalSection(lock); });
-				if (!HasBuffers(skin)) {
 #if defined(SRO_DIAGNOSTICS) && defined(SRO_BONE_LIMIT_EXTENDER)
-					constexpr auto stockBones = PaletteCache::nativeBufferBytes / Pose::bytesPerBone;
-					if (boneLimitExtenderPalettes &&
-						(skin.numMatrices > stockBones || (skin.skinData && skin.skinData->bones > stockBones))) {
-						++counts_.boneLimitOverStock;
-					}
+				if (boneLimitExtenderPalettes) {
+					const auto bones = (std::max)(static_cast<UINT>(skin.numMatrices),
+						skin.skinData ? static_cast<UINT>(skin.skinData->bones) : 0u);
+					counts_.boneLimitMaxBones = (std::max)(counts_.boneLimitMaxBones, bones);
+					counts_.boneLimitOverStock += bones > PaletteCache::nativeBoneLimit;
+				}
 #endif
+				if (!HasBuffers(skin)) {
 					return Result::Fallback;
 				}
 
@@ -780,22 +802,13 @@ namespace SkinPalettes
 
 #ifdef SRO_BONE_LIMIT_EXTENDER
 			if (boneLimitExtenderPalettes) {
-				// The extender can replace native buffers at any preceding
-				// draw. Re-read both slots after staging and check the current
-				// descriptor rather than retaining native COM objects.
-				const auto compatible = [](ID3D11Buffer* buffer) {
-					D3D11_BUFFER_DESC desc{};
-					if (buffer) {
-						buffer->GetDesc(&desc);
-					}
-					return AllowsBoneLimitBuffer(desc, PaletteCache::nativeBufferBytes);
-				};
-				if (index >= 4 || next != index || !compatible(buffers[index]) || !compatible(buffers[(index + 1) & 3])) {
+				bool rejected{};
+				const auto result = cache_.BindStagedAfter(CommitBoneLimitRing, rejected);
 #	ifdef SRO_DIAGNOSTICS
-					++counts_.boneLimitRingFallbacks;
+				counts_.boneLimitRingFallbacks += rejected;
+				counts_.boneLimitOptimized += result != Result::Fallback;
 #	endif
-					return Result::Fallback;
-				}
+				return result;
 			}
 #endif
 			const auto result = cache_.BindStaged();
@@ -803,9 +816,6 @@ namespace SkinPalettes
 				// Mirror the two native slot allocations, including the final scratch pointer.
 				*reinterpret_cast<ID3D11Buffer**>(base + ringScratch) = buffers[(next + 1) & 3];
 				next = (next + 2) & 3;
-#if defined(SRO_DIAGNOSTICS) && defined(SRO_BONE_LIMIT_EXTENDER)
-				counts_.boneLimitOptimized += boneLimitExtenderPalettes;
-#endif
 			}
 			return result;
 		}
@@ -930,6 +940,18 @@ namespace SkinPalettes
 		{
 			auto* owner = std::exchange(active, nullptr);
 			const auto restore = SKSE::stl::scope_exit([owner] { active = owner; });
+#ifdef SRO_BONE_LIMIT_EXTENDER
+			// A non-render SetBones call reaches this hook before either
+			// extended allocation. Stop before proceeding to native code.
+			if (!owner && boneLimitExtenderPalettes) {
+				const auto thread = GetCurrentThreadId();
+				if (boneLimitRing.ObserveThread(thread)) {
+					SKSE::log::warn("Bone Limit Extender palette optimization disabled for this process, "
+						"setter thread {} differs from render thread {}; native allocations retained",
+						thread, boneLimitRing.Owner());
+				}
+			}
+#endif
 			if (owner && skin) {
 				return owner->Submit(*skin, transform);
 			}

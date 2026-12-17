@@ -1,37 +1,56 @@
 #include "BoneLimitExtender.h"
+#include "BoneLimitRingGate.h"
 #include "PaletteCache.h"
 
 #include <Windows.h>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <string_view>
+#include <thread>
 
 namespace
 {
 	using namespace SkinPalettes;
 
-	bool ExerciseBufferGuard()
+	bool ExerciseRingGuard()
 	{
-		constexpr auto stock = PaletteCache::nativeBufferBytes;
-		D3D11_BUFFER_DESC desc{ stock, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
-		if (!AllowsBoneLimitBuffer(desc, stock)) {
+		static_assert(!PaletteCache::FitsNativeBoneCount(0) && PaletteCache::FitsNativeBoneCount(80) &&
+			!PaletteCache::FitsNativeBoneCount(81));
+		std::array<std::uintptr_t, 4> storage{};
+		std::array<ID3D11Buffer*, 4> slots{};
+		for (std::size_t i = 0; i < slots.size(); ++i) {
+			slots[i] = reinterpret_cast<ID3D11Buffer*>(&storage[i]);
+		}
+		const BoneLimitRingGate unowned;
+		if (unowned.Allowed()) {
 			return false;
 		}
-		desc.ByteWidth = 64 * 1024;
-		if (!AllowsBoneLimitBuffer(desc, stock)) {
+		BoneLimitRingGate gate(GetCurrentThreadId());
+		UINT next = 2;
+		ID3D11Buffer* scratch{};
+		if (gate.ObserveThread(GetCurrentThreadId()) || !gate.TryCommit(next, slots, scratch) ||
+			next != 0 || scratch != slots[3]) {
 			return false;
 		}
-		desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
-		if (AllowsBoneLimitBuffer(desc, stock)) {
+		slots[1] = nullptr;
+		if (gate.TryCommit(next, slots, scratch) || next != 0 || scratch != slots[3]) {
 			return false;
 		}
-		desc.MiscFlags = 0;
-		desc.ByteWidth = stock - 16;
-		if (AllowsBoneLimitBuffer(desc, stock)) {
+		slots[1] = reinterpret_cast<ID3D11Buffer*>(&storage[1]);
+		next = 4;
+		if (gate.TryCommit(next, slots, scratch) || next != 4 || scratch != slots[3]) {
 			return false;
 		}
-		desc.ByteWidth = stock + 1;
-		return !AllowsBoneLimitBuffer(desc, stock);
+		next = 0;
+		bool stoppedOnce{};
+		std::thread foreign([&] {
+			stoppedOnce = gate.ObserveThread(GetCurrentThreadId()) && !gate.ObserveThread(GetCurrentThreadId());
+		});
+		foreign.join();
+		return stoppedOnce && !gate.Allowed() && !gate.TryCommit(next, slots, scratch) &&
+			next == 0 && scratch == slots[3];
 	}
 
 	bool ExerciseSetterGuard(const wchar_t* path)
@@ -54,8 +73,9 @@ namespace
 		std::array<std::uint8_t, paletteSetterBytes> bytes{};
 		const bool read = ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(mapped + paletteSetter),
 			bytes.data(), bytes.size(), nullptr) != FALSE;
+		const bool lifecycle = MatchesBoneRingLifecycle(mapped);
 		UnmapViewOfFile(reinterpret_cast<const void*>(mapped));
-		if (!read || !MatchesBoneLimitSetter(bytes)) {
+		if (!read || !lifecycle || !MatchesBoneLimitSetter(bytes)) {
 			return false;
 		}
 
@@ -70,12 +90,43 @@ namespace
 		bytes[0xAC + 1] ^= 0x1;
 		return !MatchesBoneLimitSetter(bytes);
 	}
+
+	bool TimeRingGate()
+	{
+		using Clock = std::chrono::steady_clock;
+		constexpr unsigned samples = 1'000'000;
+		std::array<std::uintptr_t, 4> storage{};
+		std::array<ID3D11Buffer*, 4> slots{};
+		for (std::size_t i = 0; i < slots.size(); ++i) {
+			slots[i] = reinterpret_cast<ID3D11Buffer*>(&storage[i]);
+		}
+		for (int trial = 0; trial < 5; ++trial) {
+			BoneLimitRingGate gate(GetCurrentThreadId());
+			UINT next{};
+			ID3D11Buffer* scratch{};
+			const auto start = Clock::now();
+			for (unsigned i = 0; i < samples; ++i) {
+				if (!gate.TryCommit(next, slots, scratch)) {
+					return false;
+				}
+			}
+			const auto elapsed = std::chrono::duration<double, std::nano>(Clock::now() - start);
+			if (next != 0 || scratch != slots[3]) {
+				return false;
+			}
+			std::printf("Uncontended ring commit %.2f ns/call\n", elapsed.count() / samples);
+		}
+		return true;
+	}
 }
 
 int wmain(int argc, wchar_t** argv)
 {
-	if (!ExerciseBufferGuard()) {
-		std::fputs("Bone Limit Extender buffer guard failed\n", stderr);
+	if (argc == 2 && std::wstring_view(argv[1]) == L"--time-ring") {
+		return TimeRingGate() ? 0 : 1;
+	}
+	if (!ExerciseRingGuard()) {
+		std::fputs("Bone Limit Extender ring guard failed\n", stderr);
 		return 1;
 	}
 	if (argc == 2 && argv[1][0] && !ExerciseSetterGuard(argv[1])) {
@@ -83,7 +134,7 @@ int wmain(int argc, wchar_t** argv)
 		return 1;
 	}
 	if (argc != 2 || !argv[1][0]) {
-		std::puts("Stock Skyrim 1.5.97 fixture not supplied. Checked only buffer descriptors.");
+		std::puts("Stock Skyrim 1.5.97 fixture not supplied. Checked only the ring gate and palette size boundary.");
 	}
 	return 0;
 }

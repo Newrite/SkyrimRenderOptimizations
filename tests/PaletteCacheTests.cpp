@@ -207,6 +207,18 @@ namespace
 			return false;
 		}
 
+		cache.Stage(0x40, previous, current);
+		bool rejected{};
+		if (cache.BindStagedAfter([] { return false; }, rejected) != Result::Fallback || !rejected || !readback() ||
+			bind(0x40, previous, current) != Result::Uploaded || bind(skin, current, previous) != Result::DrawHit ||
+			!readback()) {
+			return false;
+		}
+		cache.Stage(skin, current, previous);
+		if (cache.BindStagedAfter([] { return true; }, rejected) != Result::DrawHit || rejected || !readback()) {
+			return false;
+		}
+
 		const auto original = ReadBinding(context, 9);
 		if (bind(0x20, previous, current) != Result::Uploaded ||
 			bind(skin, current, previous) != Result::DrawHit || !readback()) {

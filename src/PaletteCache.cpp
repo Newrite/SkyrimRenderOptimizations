@@ -179,7 +179,8 @@ namespace SkinPalettes
 		return true;
 	}
 
-	PaletteCache::Result PaletteCache::BindStaged()
+	template <bool CommitRequired>
+	PaletteCache::Result PaletteCache::BindStagedImpl(bool (*commit)(), bool* commitRejected)
 	{
 		const auto submission = std::exchange(pending_, {});
 		if (submission.result == Result::Fallback) {
@@ -192,10 +193,30 @@ namespace SkinPalettes
 			}
 		}
 
+		if constexpr (CommitRequired) {
+			if (!commit()) {
+				// The private upload may already have completed. Reject it
+				// before publishing the entry or changing either VS binding.
+				*commitRejected = true;
+				return Result::Fallback;
+			}
+		}
+
 		auto& entry = Lookup(submission.entry.skin);
 		entry = submission.entry;
 		entry.lastDraw = draw_;
 		BindRanges(entry, submission.stride);
 		return submission.result;
+	}
+
+	PaletteCache::Result PaletteCache::BindStaged()
+	{
+		return BindStagedImpl<false>(nullptr, nullptr);
+	}
+
+	PaletteCache::Result PaletteCache::BindStagedAfter(bool (*commit)(), bool& commitRejected)
+	{
+		commitRejected = false;
+		return BindStagedImpl<true>(commit, &commitRejected);
 	}
 }

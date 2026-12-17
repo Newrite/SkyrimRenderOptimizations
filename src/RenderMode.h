@@ -52,6 +52,7 @@ namespace SkinPalettes
 		HRESULT poolStatus{ S_FALSE };
 		unsigned reservePages{};
 		unsigned boneLimitOptimized{}, boneLimitOverStock{}, boneLimitRingFallbacks{};
+		unsigned boneLimitMaxBones{};
 #endif
 	};
 
@@ -107,7 +108,7 @@ namespace SkinPalettes
 				"dynamic_wraps,pool_rotations,pool_exhausted,pool_status,buffer_sleeps,buffer_sleep_qpc,"
 				"mesh_hits,mesh_reused_bytes,selections,vs_hits,ps_hits,shader_mismatches,"
 				"lighting_writes,lighting_hits,lighting_binds,lighting_skips,lighting_error,lighting_recovery_error,crowd_cpu,preferred_jobs,reserve_pages,"
-				"bone_limit_optimized,bone_limit_over_stock,bone_limit_ring_fallbacks\n",
+				"bone_limit_optimized,bone_limit_over_stock,bone_limit_ring_fallbacks,bone_limit_max_bones\n",
 				file_.get());
 			if (written < 0 || std::fflush(file_.get()) != 0) {
 				return false;
@@ -145,7 +146,7 @@ namespace SkinPalettes
 
 			const auto written = std::fprintf(file_.get(), "%llu,%lld,%lld,%s,%d,%u,%u,%u,%u,%u,%u,"
 				"%u,%u,%u,%u,%u,%u,%d,%d,%u,%llu,%u,%u,%u,%ld,%u,%lld,%u,%llu,%u,%u,%u,%u,"
-				"%u,%u,%u,%u,%ld,%ld,%d,%d,%u,%u,%u,%u\n",
+				"%u,%u,%u,%u,%ld,%ld,%d,%d,%u,%u,%u,%u,%u\n",
 				draw_, start, end, ModeName(), static_cast<int>(available),
 				counts.calls, counts.uploads, counts.reusedPrevious, counts.drawHits, counts.crossDrawHits, counts.fallbacks,
 				counts.simdUpdates, counts.simdBones, counts.verified, counts.mismatches, counts.nativePrepares,
@@ -155,7 +156,7 @@ namespace SkinPalettes
 				counts.shaders.selections, counts.shaders.vertexHits, counts.shaders.pixelHits, counts.shaders.mismatches,
 				counts.lighting.writes, counts.lighting.reused, counts.lighting.binds, counts.lighting.mismatchedLayout,
 				counts.lighting.uploadError, counts.lighting.recoveryError, counts.crowdCPU, counts.jobCount, counts.reservePages,
-				counts.boneLimitOptimized, counts.boneLimitOverStock, counts.boneLimitRingFallbacks);
+				counts.boneLimitOptimized, counts.boneLimitOverStock, counts.boneLimitRingFallbacks, counts.boneLimitMaxBones);
 			if (written < 0 || (draw_ % 60 == 0 && std::fflush(file_.get()) != 0)) {
 				file_.reset();
 				SKSE::log::warn("Palette diagnostics write failed");

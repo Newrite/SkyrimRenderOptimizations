@@ -27,10 +27,14 @@ namespace
 		if (unowned.Allowed()) {
 			return false;
 		}
-		BoneLimitRingGate gate(GetCurrentThreadId());
+		BoneLimitRingGate gate;
+		const DWORD renderThread = GetCurrentThreadId();
+		// SKSE may install the hooks on a different thread from Main::Draw.
+		std::thread loader([&] { gate.SetOwner(renderThread); });
+		loader.join();
 		UINT next = 2;
 		ID3D11Buffer* scratch{};
-		if (gate.ObserveThread(GetCurrentThreadId()) || !gate.TryCommit(next, slots, scratch) ||
+		if (gate.Owner() != renderThread || gate.ObserveThread(renderThread) || !gate.TryCommit(next, slots, scratch) ||
 			next != 0 || scratch != slots[3]) {
 			return false;
 		}

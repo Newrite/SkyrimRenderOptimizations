@@ -392,13 +392,18 @@ namespace SkinPalettes
 #ifdef SRO_BONE_LIMIT_EXTENDER
 			if (!stockPaletteSetter && paletteBuffer && GetModuleHandleW(L"skyrimbonelimitfix.dll")) {
 				const auto* game = RE::Main::GetSingleton();
-				const auto thread = GetCurrentThreadId();
-				if (!game || game->threadID != thread) {
-					SKSE::log::info("Bone Limit Extender palette path skipped, DataLoaded is not on the known render thread");
+				const auto renderThread = game ? game->threadID : 0;
+				if (!renderThread) {
+					SKSE::log::info("Bone Limit Extender palette path skipped, main thread ID unavailable at DataLoaded (callback thread {})",
+						GetCurrentThreadId());
 				} else if (SupportsBoneLimitExtender(base)) {
-					boneLimitRing.SetOwner(thread);
+					// DataLoaded can run on a loader thread. DrawHook uses
+					// Main::threadID to admit the engine's render thread.
+					boneLimitRing.SetOwner(renderThread);
 					boneLimitExtenderPalettes = true;
 					palette = true;
+					SKSE::log::info("Bone Limit Extender ring owner thread {}, DataLoaded callback thread {}",
+						renderThread, GetCurrentThreadId());
 				}
 			}
 #endif
@@ -943,7 +948,7 @@ namespace SkinPalettes
 #ifdef SRO_BONE_LIMIT_EXTENDER
 			// A non-render SetBones call reaches this hook before either
 			// extended allocation. Stop before proceeding to native code.
-			if (!owner && boneLimitExtenderPalettes) {
+			if (boneLimitExtenderPalettes) {
 				const auto thread = GetCurrentThreadId();
 				if (boneLimitRing.ObserveThread(thread)) {
 					SKSE::log::warn("Bone Limit Extender palette optimization disabled for this process, "
